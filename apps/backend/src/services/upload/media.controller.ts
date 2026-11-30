@@ -2,16 +2,14 @@
 // NetAmplify — MediaController.
 //
 // GET    /api/media           — lists the current user's uploaded media
-//                               (images + videos) from UPLOADS_DIR, newest
-//                               first. Powers the PostCard composer's Media
-//                               Library grid (postflare-style reusable media).
+//                               (images + videos), newest first. Powers the
+//                               PostCard composer's Media Library grid.
 // DELETE /api/media/:filename — removes a media file (owner-scoped: the
 //                               filename must start with `${userId}-`).
 //
-// Files are user-scoped by the `${userId}-` filename prefix set by the upload
-// controller (upload.controller.ts line ~113: `${userId}-${randomHex}${ext}`).
-// The MediaController filters by that prefix — a user never sees another
-// user's media in their library.
+// Both endpoints delegate to the IStorageProvider — so the same controller
+// works for STORAGE_PROVIDER=local (reads UPLOADS_DIR) and STORAGE_PROVIDER=s3
+// (lists/deletes objects in the B2/R2/Supabase bucket).
 
 import {
   Controller,
@@ -21,38 +19,21 @@ import {
   Param,
   Req,
   UseGuards,
+  Inject,
 } from '@nestjs/common';
 import type { Request } from 'express';
-import { readdirSync, statSync, unlinkSync, existsSync } from 'fs';
-import { join, extname } from 'path';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import {
-  UPLOADS_DIR,
-  isVideoMedia,
-} from '@netamplify/nestjs-libraries/services/uploads-dir';
+  STORAGE_PROVIDER,
+  type IStorageProvider,
+  type MediaListItem,
+} from '@netamplify/nestjs-libraries/upload/storage.interface';
 import {
   errorMapper,
   ServiceError,
 } from '@netamplify/nestjs-libraries/services/error.mapper';
 
-export interface MediaItem {
-  filename: string;
-  url: string;
-  mimeType: string;
-  size: number;
-  isVideo: boolean;
-  uploadedAt: string;
-}
-
-// Allowed extensions — must match the upload controller's ALLOWED_EXTENSIONS.
-const EXT_MIME: Record<string, string> = {
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.mp4': 'video/mp4',
-};
+export type MediaItem = MediaListItem;
 
 function getUserId(req: Request): string {
   const user = req.user as { id?: string } | undefined;
@@ -65,43 +46,24 @@ function getUserId(req: Request): string {
 @Controller('api/media')
 @UseGuards(JwtAuthGuard)
 export class MediaController {
+  constructor(
+    @Inject(STORAGE_PROVIDER) private readonly storage: IStorageProvider,
+  ) {}
+
   /**
    * GET /api/media → MediaItem[]
    *
    * Lists the current user's uploaded media (newest first). Returns [] if
-   * UPLOADS_DIR doesn't exist yet (no uploads) — never throws.
+   * none — never throws. The storage provider handles local disk vs S3 bucket.
    */
   @Get()
   @HttpCode(200)
   async list(@Req() req: Request): Promise<MediaItem[]> {
     const userId = getUserId(req);
-    const baseUrl =
-      process.env.PUBLIC_APP_URL || `${req.protocol}://${req.get('host')}`;
     try {
-      const entries = readdirSync(UPLOADS_DIR);
-      const items: MediaItem[] = [];
-      for (const filename of entries) {
-        // User-scoped: only files prefixed with this user's id.
-        if (!filename.startsWith(`${userId}-`)) continue;
-        const ext = extname(filename).toLowerCase();
-        const mime = EXT_MIME[ext];
-        if (!mime) continue; // skip non-media files (e.g., .DS_Store, temp)
-        const filePath = join(UPLOADS_DIR, filename);
-        const stat = statSync(filePath);
-        items.push({
-          filename,
-          url: `${baseUrl}/uploads/${filename}`,
-          mimeType: mime,
-          size: stat.size,
-          isVideo: isVideoMedia(filename),
-          uploadedAt: stat.mtime.toISOString(),
-        });
-      }
-      // Newest first (ISO strings sort lexically for same-format dates).
-      items.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
-      return items;
+      return await this.storage.listUserMedia(userId);
     } catch {
-      // UPLOADS_DIR missing or unreadable → empty library (no uploads yet).
+      // Storage unavailable / misconfigured → empty library (no uploads yet).
       return [];
     }
   }
@@ -130,17 +92,19 @@ export class MediaController {
       ) {
         throw new ServiceError('VALIDATION_ERROR', 'Invalid filename');
       }
-      // Owner-scoped — the file must belong to this user.
+      // Owner-scoped — the file must belong to this user. The storage provider
+      // enforces this too, but check first so we return NOT_FOUND (not a
+      // permission error) without leaking whether the file exists.
       if (!filename.startsWith(`${userId}-`)) {
-        // Don't leak whether the file exists — return NOT_FOUND either way.
         throw new ServiceError('NOT_FOUND', 'Media not found');
       }
-      const filePath = join(UPLOADS_DIR, filename);
-      if (!existsSync(filePath)) {
-        throw new ServiceError('NOT_FOUND', 'Media not found');
-      }
-      unlinkSync(filePath);
+      await this.storage.deleteUserFile(userId, filename);
     } catch (e) {
+      // Map "Not found" from the provider to a 404; rethrow everything else.
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes('Not found') || msg.includes('NotFound')) {
+        throw new ServiceError('NOT_FOUND', 'Media not found');
+      }
       throw errorMapper(e);
     }
   }

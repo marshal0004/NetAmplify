@@ -167,16 +167,18 @@ export class DevtoAdapter implements PlatformAdapter {
     //   `source` with attributes src/controls/preload/poster/width/height).
     //   So a video is embedded inline in the body as a playable <video>
     //   element, using a public URL resolved via ensurePublicMediaUrl
-    //   (catbox.moe fallback when the local /uploads/ file isn't publicly
-    //   reachable — no ngrok/cloudflared needed).
+    //   (requires STORAGE_PROVIDER=s3 or a public PUBLIC_APP_URL — no
+    //   catbox.moe fallback anymore).
     let mainImage: string | undefined;
     let videoEmbed: string | undefined;
     if (formatted.options?.imageUrl) {
       const rawUrl = formatted.options.imageUrl as string;
       if (isVideoMedia(rawUrl)) {
         // Resolve a public URL for the video, then embed it inline.
-        // ensurePublicMediaUrl uploads local files to catbox.moe when the
-        // URL isn't publicly reachable, so Dev.to can always fetch it.
+        // ensurePublicMediaUrl throws VALIDATION if the URL isn't publicly
+        // reachable (STORAGE_PROVIDER=s3 gives a public B2 URL; local mode
+        // requires a public PUBLIC_APP_URL). A broken video embed is worse
+        // than failing the publish — propagate the error.
         const publicVideoUrl = await ensurePublicMediaUrl(rawUrl);
         videoEmbed = `\n\n<video controls preload="metadata" src="${publicVideoUrl}"></video>\n`;
       } else {

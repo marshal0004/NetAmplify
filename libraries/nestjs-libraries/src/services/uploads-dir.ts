@@ -152,33 +152,62 @@ export function resolvePublicMediaUrl(url: string): string | null {
   }
 }
 
-export async function uploadToCatbox(buffer: Buffer, filename: string): Promise<string> {
-  const form = new FormData();
-  form.append('reqtype', 'fileupload');
-  form.append('fileToUpload', new Blob([new Uint8Array(buffer)]), filename);
-  const resp = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: form });
-  if (!resp.ok) {
-    throw new PublishError('NETWORK', `Failed to upload media to catbox.moe (HTTP ${resp.status})`);
-  }
-  const url = (await resp.text()).trim();
-  if (!url.startsWith('https://')) {
-    throw new PublishError('NETWORK', `catbox.moe returned an unexpected response: ${url}`);
-  }
-  return url;
-}
-
+/**
+ * Resolve a media URL to an absolute, publicly-fetchable HTTPS URL.
+ *
+ * Platforms that FETCH media from their servers (Instagram, Threads, Facebook,
+ * Dev.to) call this before handing the URL to the platform API. Meta's servers
+ * must be able to fetch the URL over the public internet.
+ *
+ * Returns the URL unchanged if it is already a public HTTPS URL (e.g. an S3 /
+ * B2 / R2 bucket URL produced by S3StorageProvider). For relative /uploads/
+ * URLs (LocalStorageProvider), resolves against PUBLIC_APP_URL — which MUST be
+ * set to a public HTTPS origin (not localhost, not ngrok-free).
+ *
+ * Throws VALIDATION if the URL cannot be made publicly reachable. There is no
+ * longer any catbox.moe fallback — catbox was a rate-limited anonymous file
+ * host that caused Instagram publish failures (empty-body responses + Meta
+ * crawlers unable to fetch). Use STORAGE_PROVIDER=s3 (Backblaze B2 free tier)
+ * so uploads are public HTTPS from the start; this is what Postiz and Postflare
+ * do.
+ */
 export async function ensurePublicMediaUrl(url: string): Promise<string> {
   if (!url) throw new PublishError('VALIDATION', 'No media URL provided.');
-  if (url.startsWith('https://') && !url.includes('localhost') && !url.includes('127.0.0.1') && !url.includes('ngrok-free')) {
+
+  // Already a public HTTPS URL (S3/B2/R2/Supabase bucket URL) → use as-is.
+  if (
+    url.startsWith('https://') &&
+    !url.includes('localhost') &&
+    !url.includes('127.0.0.1') &&
+    !url.includes('ngrok-free')
+  ) {
     return url;
   }
-  const localPath = resolveLocalUploadPath(url);
-  if (!localPath) {
+
+  // Relative /uploads/<filename> URL (LocalStorageProvider) → resolve against
+  // PUBLIC_APP_URL. The tunnel must be a real public HTTPS origin.
+  if (url.startsWith('/')) {
     const resolved = resolvePublicMediaUrl(url);
-    if (resolved && resolved.startsWith('https://') && !resolved.includes('ngrok-free')) return resolved;
-    throw new PublishError('VALIDATION', `Media URL "${url}" is not publicly reachable and not a local file.`);
+    if (
+      resolved &&
+      resolved.startsWith('https://') &&
+      !resolved.includes('localhost') &&
+      !resolved.includes('127.0.0.1') &&
+      !resolved.includes('ngrok-free')
+    ) {
+      return resolved;
+    }
+    throw new PublishError(
+      'VALIDATION',
+      `Media URL "${url}" is a relative /uploads path but PUBLIC_APP_URL is not set or is not a public HTTPS origin. ` +
+        `Set STORAGE_PROVIDER=s3 (Backblaze B2 free tier) so uploads are public HTTPS, OR set PUBLIC_APP_URL to a public HTTPS tunnel/domain.`,
+    );
   }
-  const buffer = readLocalUploadFile(url);
-  if (!buffer) throw new PublishError('VALIDATION', `Media file not found on disk for URL "${url}".`);
-  return uploadToCatbox(buffer, localPath.split('/').pop() || 'media');
+
+  // Absolute http://, localhost, or ngrok-free URL → Meta can't fetch it.
+  throw new PublishError(
+    'VALIDATION',
+    `Media URL "${url}" is not publicly reachable. Meta's servers must be able to fetch it over HTTPS. ` +
+      `Set STORAGE_PROVIDER=s3 (Backblaze B2 free tier) so uploads are public HTTPS, OR set PUBLIC_APP_URL to a public HTTPS tunnel/domain.`,
+  );
 }

@@ -24,6 +24,8 @@ import {
   UseGuards,
   UseInterceptors,
   UploadedFile,
+  Inject,
+  Req,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
@@ -33,6 +35,10 @@ import { extname } from 'path';
 import { randomBytes } from 'crypto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { UPLOADS_DIR } from '@netamplify/nestjs-libraries/services/uploads-dir';
+import {
+  STORAGE_PROVIDER,
+  type IStorageProvider,
+} from '@netamplify/nestjs-libraries/upload/storage.interface';
 
 /**
  * File extensions the upload endpoint accepts. Kept in sync with the
@@ -174,13 +180,23 @@ export interface UploadResponse {
 @Controller('api/upload')
 @UseGuards(JwtAuthGuard)
 export class UploadController {
+  constructor(
+    @Inject(STORAGE_PROVIDER) private readonly storage: IStorageProvider,
+  ) {}
+
   /**
    * POST /api/upload
    *
-   * Accepts multipart/form-data with a single "file" field. The file is saved
-   * to UPLOADS_DIR via multer disk storage (bytes preserved exactly — no
-   * hand-parsed multipart), and a RELATIVE URL is returned so media renders
-   * on any origin (localhost / ngrok / prod domain).
+   * Accepts multipart/form-data with a single "file" field. multer's diskStorage
+   * saves the file to UPLOADS_DIR (bytes preserved exactly), then the storage
+   * provider decides where it ultimately lives:
+   *   - STORAGE_PROVIDER=local (default): returns a relative /uploads/<filename>
+   *     URL (file stays on disk).
+   *   - STORAGE_PROVIDER=s3: reads the bytes, PutObject to the configured
+   *     S3-compatible bucket (Backblaze B2 / Cloudflare R2 / Supabase), deletes
+   *     the local temp file, returns the public bucket HTTPS URL. This is what
+   *     Meta's Content Publishing API needs (Instagram / Threads / Facebook
+   *     servers fetch the media from the URL).
    *
    * Response: { url, filename, size, mimeType }
    */
@@ -195,6 +211,7 @@ export class UploadController {
   )
   async upload(
     @UploadedFile() file: Express.Multer.File | undefined,
+    @Req() req: Request,
   ): Promise<UploadResponse> {
     // No file in the request (wrong field name, or an empty body).
     if (!file) {
@@ -219,18 +236,16 @@ export class UploadController {
       );
     }
 
-    // Relative URL — the browser resolves it against the current page origin
-    // (works on localhost:4200, an ngrok tunnel, and a prod domain). Platform
-    // adapters that need a publicly-fetchable absolute URL (Instagram /
-    // Threads / Facebook — Meta's servers fetch the media) rewrite it to
-    // PUBLIC_APP_URL inside the adapter via rewriteLocalhostUrlForMeta().
-    // YouTube / X read the local file via resolveLocalUploadPath() and never
-    // need a public host.
+    // Delegate to the storage provider. The provider is user-scoped (the
+    // userId sets the filename/object-key prefix so the MediaController can
+    // list + delete per-user).
+    const userId = getUserId(req);
+    const stored = await this.storage.uploadFile(file, userId);
     return {
-      url: `/uploads/${file.filename}`,
-      filename: file.filename,
-      size: file.size,
-      mimeType: file.mimetype,
+      url: stored.url,
+      filename: stored.filename,
+      size: stored.size,
+      mimeType: stored.mimeType,
     };
   }
 }
