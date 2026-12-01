@@ -178,6 +178,15 @@ export interface Tag {
   postCardIds?: string[];
 }
 
+/** Safe user row from GET /api/admin/users (ADMIN only; 403 otherwise). */
+export interface AdminUser {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  createdAt: string;
+}
+
 /** Platform id → dashed URL path (TWITTER_COOKIE → twitter-cookie). */
 function platformPath(platform: string) {
   return platform.toLowerCase().replace(/_/g, '-');
@@ -380,5 +389,10 @@ export const api = {
       apiFetch<{ ok: true }>(`/api/postcards/${postCardId}/tags/${tagId}`, {
         method: 'DELETE',
       }, token),
+  },
+  admin: {
+    /** GET /api/admin/users — ADMIN only (403 for everyone else). */
+    users: (token: string) =>
+      apiFetch<AdminUser[]>('/api/admin/users', {}, token),
   },
 };

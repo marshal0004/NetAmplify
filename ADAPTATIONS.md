@@ -158,7 +158,13 @@ apps/web/src/app/(app)/analytics/page.tsx | new | thin route wrapper around Anal
 **Quality gates:** `tsc --noEmit` clean; `bunx next build` passes with routes /tags + /analytics (same pre-existing tailwind warnings as M5); Postiz tokens + chart slots only; only the 10 platforms (X once) anywhere; mobile chart heights h-[200px] and 2-col overview cards; no `<select>` needed.
 
 ## M8 — Admin panel
-(pending)
+
+apps/web/src/lib/api.ts | +AdminUser +api.admin.users | THE only api.ts change allowed by the milestone: `AdminUser { id, email, name, role, createdAt }` (the backend AdminUserView shape) + `admin: { users: (token) => apiFetch<AdminUser[]>('/api/admin/users', {}, token) }` — typed GET, Bearer token, nothing else touched.
+apps/web/src/components/views/admin.tsx | new (~195) | THE port of the postiz users-table STYLING from apps/frontend/src/components/billing/billing.history.component.tsx: the grid-column table (h-[48px] header row rounded-[8px] bg-newTableHeader border-newTableBorder text-newTableText, rows min-h-[64px] border-b border-newTableBorder last:border-b-0, the mobile 2-col collapse with col-start/row-start placement), in the app's card shell (rounded-[12px] border-newTableBorder bg-newBgColorInner shadow-previewShadow p-[24px] mobile:p-[16px]). Columns: email, name, role chip, createdAt (dayjs 'MMM D, YYYY'). The role chip is the M4 PostDrawer StatusChip language (rounded-[6px] px-[8px] py-[3px] text-[11px] font-[600] uppercase tracking + the 8px bg-current dot): ADMIN → bg-btnPrimary/10 text-btnPrimary, USER → bg-newColColor text-newTableText. ROLE ENFORCEMENT (task requirement): the sidebar TopMenu already filters the Admin item by user?.role === 'ADMIN' (layout/top.menu.tsx — no change needed); in the view itself the API is the gate — a non-admin opening /admin directly gets the backend's 403, caught as ApiError status 403 → the "Admin access required" panel (with a Back-to-dashboard link); other load errors render the inline red banner. Loading = skeleton rows (bg-newSettings pulse); empty = honest "No users yet". Postiz-only surfaces not ported (no NetAmplify equivalent): invoice search/status filter/CSV export (billing machinery), pagination show-more (users list is one page), useT → English.
+apps/web/src/app/(app)/admin/page.tsx | new | thin route wrapper around AdminView (convention #8); the sidebar already pointed at /admin (role-gated).
+
+**Quality gates:** `tsc --noEmit` clean; `bunx next build` passes with route /admin added; Postiz tokens only; skeletons + honest empty state; mobile 2-col row collapse; no `<select>` needed; only real data (GET /api/admin/users).
+
 
 ## M9 — Cleanup
 (pending)
