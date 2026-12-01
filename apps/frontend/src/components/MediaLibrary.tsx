@@ -49,7 +49,7 @@ export function MediaLibrary({
   });
 
   return (
-    <Card className="ring-1 ring-zinc-200 bg-white shadow-sm">
+    <Card className="ring-1 ring-border bg-card shadow-sm">
       <CardHeader>
         <div className="flex items-center justify-between">
           <CardTitle className="text-sm text-white">Media Library</CardTitle>

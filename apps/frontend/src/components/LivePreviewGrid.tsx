@@ -102,7 +102,7 @@ export function LivePreviewGrid({
               animate={{ opacity: 1, x: 0 }}
               transition={{ duration: 0.3, delay: i * 0.1 }}
             >
-              <Card className="h-full overflow-hidden ring-1 ring-zinc-200 bg-white shadow-sm">
+              <Card className="h-full overflow-hidden ring-1 ring-border bg-card shadow-sm">
                 <CardContent className="p-4">
                   {/* === Platform-native header === */}
                   <div className="mb-3 flex items-center gap-2.5">

@@ -1,0 +1,32 @@
+{
+  "name": "netamplify-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev -p 4200",
+    "build": "next build",
+    "start": "next start -p 4200"
+  },
+  "dependencies": {
+    "next": "16.3.1",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "clsx": "^2.1.0",
+    "dayjs": "^1.11.10",
+    "swr": "^2.2.5",
+    "react-hook-form": "^7.58.1",
+    "@hookform/resolvers": "^3.3.4",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "tailwindcss": "^4.1.7",
+    "@tailwindcss/postcss": "^4.1.7",
+    "tailwind-scrollbar": "^3.1.0",
+    "tailwindcss-rtl": "^0.9.0",
+    "@types/react": "19.1.8",
+    "@types/react-dom": "19.1.6",
+    "@types/node": "18.16.9",
+    "typescript": "5.5.4"
+  }
+}

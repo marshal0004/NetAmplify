@@ -34,14 +34,14 @@ export function History() {
 
  <div className="flex gap-4">
  <select value={platformFilter} onChange={(e) => setPlatformFilter(e.target.value)}
- className="rounded-lg border px-3 py-2 text-sm text-foreground">
+ className="rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground">
  <option value="">All platforms</option>
  {['DISCORD', 'DEVTO', 'TELEGRAM', 'BLUESKY', 'TWITTER', 'LINKEDIN', 'MASTODON', 'WORDPRESS', 'TWITTER_COOKIE', 'FACEBOOK', 'INSTAGRAM', 'YOUTUBE', 'THREADS'].map((p) => (
  <option key={p} value={p}>{p}</option>
  ))}
  </select>
  <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}
- className="rounded-lg border px-3 py-2 text-sm text-foreground">
+ className="rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground">
  <option value="">All statuses</option>
  {['QUEUED', 'PUBLISHING', 'SUCCESS', 'FAILED', 'SKIPPED'].map((s) => (
  <option key={s} value={s}>{s}</option>
@@ -63,7 +63,7 @@ export function History() {
  </div>
  <div className="space-y-2">
  {item.post.targets.map((target) => (
- <div key={target.id} className="flex items-center justify-between rounded-lg bg-zinc-50 px-3 py-2">
+ <div key={target.id} className="flex items-center justify-between rounded-lg bg-card px-3 py-2">
  <div className="flex items-center gap-3">
  <span className={`rounded-md px-2 py-0.5 text-xs font-mono ${statusConfig[target.status] ?? statusConfig.QUEUED}`}>
  {target.status}

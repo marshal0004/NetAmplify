@@ -647,7 +647,7 @@ function PerPlatformFields({ platform, card, options, onChange }: PerPlatformFie
  <select
  value={(options.categoryId as string) ?? '22'}
  onChange={(e) => onChange('categoryId', e.target.value)}
- className={`${fieldCls} w-full rounded-md px-3 py-2 text-sm`}
+ className={`${fieldCls} w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground`}
  >
  {YOUTUBE_CATEGORIES.map((c) => (
  <option key={c.value} value={c.value} className="bg-zinc-900">
@@ -663,7 +663,7 @@ function PerPlatformFields({ platform, card, options, onChange }: PerPlatformFie
  <select
  value={(options.privacyStatus as string) ?? 'public'}
  onChange={(e) => onChange('privacyStatus', e.target.value)}
- className={`${fieldCls} w-full rounded-md px-3 py-2 text-sm`}
+ className={`${fieldCls} w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground`}
  >
  <option value="public" className="bg-zinc-900">Public</option>
  <option value="unlisted" className="bg-zinc-900">Unlisted</option>

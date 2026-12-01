@@ -134,7 +134,7 @@ export function EditPostCardDialog({ card, onClose, onSaved }: EditPostCardDialo
           <h2 className="text-xl font-bold text-white">Edit Post Card</h2>
           <button
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-500 hover:text-zinc-100 hover:text-zinc-900"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-500 hover:text-zinc-100"
             aria-label="Close"
           >
             ×
@@ -154,7 +154,7 @@ export function EditPostCardDialog({ card, onClose, onSaved }: EditPostCardDialo
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               maxLength={120}
-              className="mt-1 ring-1 ring-zinc-200 text-zinc-50 text-zinc-900 placeholder:text-zinc-300"
+              className="mt-1 ring-1 ring-zinc-200 text-zinc-50 placeholder:text-zinc-300"
             />
             <p className="mt-1 text-xs text-zinc-400">{title.length}/120</p>
             {errors.title && <p className="text-xs text-red-400">{errors.title}</p>}
@@ -166,7 +166,7 @@ export function EditPostCardDialog({ card, onClose, onSaved }: EditPostCardDialo
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
               maxLength={200}
-              className="mt-1 ring-1 ring-zinc-200 text-zinc-50 text-zinc-900 placeholder:text-zinc-300"
+              className="mt-1 ring-1 ring-zinc-200 text-zinc-50 placeholder:text-zinc-300"
             />
             <p className="mt-1 text-xs text-zinc-400">{summary.length}/200</p>
             {errors.summary && <p className="text-xs text-red-400">{errors.summary}</p>}
@@ -179,7 +179,7 @@ export function EditPostCardDialog({ card, onClose, onSaved }: EditPostCardDialo
               onChange={(e) => setDescription(e.target.value)}
               rows={8}
               maxLength={5000}
-              className="mt-1 font-mono text-sm ring-1 ring-zinc-200 text-zinc-50 text-zinc-900 placeholder:text-zinc-300"
+              className="mt-1 font-mono text-sm ring-1 ring-zinc-200 text-zinc-50 placeholder:text-zinc-300"
             />
             <p className="mt-1 text-xs text-zinc-400">{description.length}/5000</p>
             {errors.description && <p className="text-xs text-red-400">{errors.description}</p>}
@@ -198,7 +198,7 @@ export function EditPostCardDialog({ card, onClose, onSaved }: EditPostCardDialo
                   }
                 }}
                 placeholder="Add a technology (press Enter)"
-                className="flex-1 ring-1 ring-zinc-200 text-zinc-50 text-zinc-900 placeholder:text-zinc-300"
+                className="flex-1 ring-1 ring-zinc-200 text-zinc-50 placeholder:text-zinc-300"
               />
               <Button
                 type="button"
@@ -234,7 +234,7 @@ export function EditPostCardDialog({ card, onClose, onSaved }: EditPostCardDialo
                 onChange={(e) => setRepoUrl(e.target.value)}
                 type="url"
                 placeholder="https://github.com/user/repo"
-                className="mt-1 ring-1 ring-zinc-200 text-zinc-50 text-zinc-900 placeholder:text-zinc-300"
+                className="mt-1 ring-1 ring-zinc-200 text-zinc-50 placeholder:text-zinc-300"
               />
             </div>
             <div>
@@ -244,7 +244,7 @@ export function EditPostCardDialog({ card, onClose, onSaved }: EditPostCardDialo
                 onChange={(e) => setLiveUrl(e.target.value)}
                 type="url"
                 placeholder="https://example.com"
-                className="mt-1 ring-1 ring-zinc-200 text-zinc-50 text-zinc-900 placeholder:text-zinc-300"
+                className="mt-1 ring-1 ring-zinc-200 text-zinc-50 placeholder:text-zinc-300"
               />
             </div>
           </div>

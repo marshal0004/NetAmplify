@@ -85,7 +85,7 @@ export function Settings() {
  </p>
  <Label htmlFor="delete-confirm" className="text-foreground">Type"DELETE" to confirm</Label>
  <Input id="delete-confirm" value={deleteConfirm} onChange={(e) => setDeleteConfirm(e.target.value)}
- placeholder="DELETE" className="mt-1 max-w-xs ring-1 ring-zinc-200 text-zinc-50 text-zinc-900 placeholder:text-muted-foreground" />
+ placeholder="DELETE" className="mt-1 max-w-xs ring-1 ring-zinc-200 text-zinc-50 placeholder:text-muted-foreground" />
  </div>
  <Button variant="destructive" onClick={handleDeleteAccount} disabled={loading || deleteConfirm !== 'DELETE'}>
  {loading ? 'Deleting…' : 'Permanently delete account'}

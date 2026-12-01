@@ -7,6 +7,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import { PlatformIcon } from '@/components/PlatformIcon';
 
 const trustCopy: Record<string, string> = {
  DISCORD: 'A webhook can only post to ONE channel in your server. Even in a worst case, it can\'t read messages, DMs, or touch your account. Delete the webhook in your server settings anytime and it\'s dead instantly.',
@@ -377,6 +378,8 @@ export function ConnectChecklist() {
 
  <CardContent className="relative pt-6">
  <div className="mb-4 flex items-start justify-between">
+ <div className="flex items-center gap-2">
+ <PlatformIcon platform={conn.platform} size={28} />
  <div>
  <h3 className="font-semibold text-white">{platformName(conn.platform)}</h3>
  {isConnected ? (
@@ -394,6 +397,7 @@ export function ConnectChecklist() {
  ) : (
  <span className="mt-1 block text-sm text-muted-foreground">Not connected</span>
  )}
+ </div>
  </div>
  {isConnected ? (
  <div className="flex gap-2">
@@ -463,7 +467,7 @@ export function ConnectChecklist() {
  ))}
 
  {/* Step-by-step instructions */}
- <div className="rounded-lg border ring-1 ring-zinc-100 bg-zinc-100 p-3">
+ <div className="rounded-lg border ring-1 ring-zinc-100 bg-muted p-3">
  <p className="mb-2 text-xs font-medium text-orange-600">📋 How to connect:</p>
  <ol className="space-y-1.5">
  {config.steps.map((step, idx) => (
@@ -491,7 +495,7 @@ export function ConnectChecklist() {
 
  {/* OAuth instructions */}
  {!isConnected && !fields && isConfigured && config?.steps && (
- <div className="rounded-lg border ring-1 ring-zinc-100 bg-zinc-100 p-3">
+ <div className="rounded-lg border ring-1 ring-zinc-100 bg-muted p-3">
  <p className="text-xs text-muted-foreground">{config.steps[0].text}</p>
  </div>
  )}
@@ -542,6 +546,8 @@ function platformName(platform: string): string {
  TWITTER_COOKIE: 'X (Twitter)',
  FACEBOOK: 'Facebook',
  INSTAGRAM: 'Instagram',
+ YOUTUBE: 'YouTube',
+ THREADS: 'Threads',
  };
  return names[platform] ?? platform;
 }

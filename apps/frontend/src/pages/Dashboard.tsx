@@ -10,7 +10,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 
 export function Dashboard() {
- const { data: postcards } = useQuery({
+ const { data: postcards, isLoading, isError } = useQuery({
  queryKey: ['postcards', 1],
  queryFn: () => postcardApi.list(1, 12),
  });
@@ -25,7 +25,7 @@ export function Dashboard() {
  const [editingCard, setEditingCard] = useState<PostCard | null>(null);
 
  const connectedCount = connections?.filter((c) => c.platformUsername !== null).length ?? 0;
- const hasPostCards = (postcards?.total ?? 0) > 0;
+ const hasPostCards = (postcards?.items?.length ?? 0) > 0;
 
  const container = { hidden: { opacity: 0 }, visible: { opacity: 1, transition: { staggerChildren: 0.1 } } };
  const item = { hidden: { opacity: 0, y: 20 }, visible: { opacity: 1, y: 0 } };
@@ -88,7 +88,26 @@ export function Dashboard() {
  </motion.div>
 
  {/* PostCard grid — 2 cards per row on tablet/desktop, 1 per row on mobile. */}
- {hasPostCards ? (
+ {isLoading ? (
+ <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+ {[1, 2, 3, 4].map((i) => (
+ <Card key={i} className="animate-pulse overflow-hidden">
+ <CardContent className="pt-6">
+ <div className="mb-3 h-40 rounded-lg bg-muted" />
+ <div className="mb-2 h-5 w-3/4 rounded bg-muted" />
+ <div className="h-4 w-full rounded bg-muted" />
+ </CardContent>
+ </Card>
+ ))}
+ </div>
+ ) : isError ? (
+ <Card className="border-red-500/20 bg-red-500/5">
+ <CardContent className="pt-6">
+ <h3 className="mb-2 font-semibold text-red-400">Failed to load post cards</h3>
+ <p className="text-sm text-muted-foreground">Something went wrong. Try refreshing the page.</p>
+ </CardContent>
+ </Card>
+ ) : hasPostCards ? (
  <motion.div
  variants={container}
  initial="hidden"
@@ -101,7 +120,7 @@ export function Dashboard() {
  <Card className="shadow-sm transition-all hover:border-primary/30 hover:bg-white/[0.05]">
  <CardContent className="pt-6">
  {card.imageUrl && (
- <div className="mb-3 overflow-hidden rounded-lg border ring-1 ring-zinc-200">
+ <div className="mb-3 overflow-hidden rounded-lg border ring-1 ring-border">
  <MediaPreview src={card.imageUrl} alt={card.title} className="max-h-40 w-full object-cover" controls={false} />
  </div>
  )}
@@ -109,7 +128,7 @@ export function Dashboard() {
  <p className="mb-4 text-sm text-muted-foreground">{card.summary}</p>
  <div className="flex flex-wrap gap-1">
  {card.techStack.map((tag) => (
- <Badge key={tag} variant="secondary" className="bg-orange-50 font-mono text-xs text-orange-600">
+ <Badge key={tag} variant="secondary" className="bg-orange-500/10 font-mono text-xs text-orange-400">
  {tag}
  </Badge>
  ))}
