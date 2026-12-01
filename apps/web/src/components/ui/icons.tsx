@@ -182,6 +182,32 @@ export const ChevronRightIcon: FC<IconProps> = ({
   </svg>
 );
 
+// PencilIcon (postiz index.tsx:794) — copied verbatim for the M6 tags port
+// (tags.component.tsx edit affordance next to every tag row).
+export const PencilIcon: FC<IconProps> = ({
+  size = 16,
+  className,
+  ...props
+}) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    className={className}
+    {...props}
+  >
+    <path
+      d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
 // ChevronUpIcon (postiz index.tsx:123) — copied verbatim for the calendar
 // port (month view "show less" on phones).
 export const ChevronUpIcon: FC<IconProps> = ({

@@ -290,6 +290,14 @@
   }
 }
 
+/* Tag chips — ported from postiz apps/frontend/src/app/global.scss (M6 tags
+   port): the black text outline that keeps white chip text readable over any
+   tag color (tags.component.tsx `text-shadow-tags` chips). */
+.text-shadow-tags {
+  text-shadow: -1px -1px 0 black, 1px -1px 0 black, -1px 1px 0 black,
+    1px 1px 0 black;
+}
+
 /* Calendar CSS — ported from postiz apps/frontend/src/app/global.scss
    (M3 calendar port): the striped background of past cells and the
    "Date passed" hint on empty past day-view slots. */
