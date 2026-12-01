@@ -297,6 +297,53 @@ export const CONNECT_TWITTER_COOKIE_SCHEMA = z.object({
 });
 
 // ============================================================================
+// Tags (M6 — additive)
+// ============================================================================
+
+export const TAG_NAME_SCHEMA = z
+  .string()
+  .min(1, 'Name is required')
+  .max(50, 'Name must be ≤50 chars')
+  .transform((s) => s.trim());
+
+export const TAG_COLOR_SCHEMA = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/, 'Color must be a hex value like "#1DA1F2"');
+
+export const TAG_CREATE_SCHEMA = z.object({
+  name: TAG_NAME_SCHEMA,
+  color: TAG_COLOR_SCHEMA,
+});
+
+export const TAG_UPDATE_SCHEMA = z.object({
+  name: TAG_NAME_SCHEMA.optional(),
+  color: TAG_COLOR_SCHEMA.optional(),
+});
+
+export const POSTCARD_TAG_ATTACH_SCHEMA = z.object({
+  tagId: z
+    .string()
+    .min(1, 'tagId is required')
+    .max(64, 'tagId is too long'),
+});
+
+// ============================================================================
+// Posts — reschedule (M3 additive: PATCH /api/posts/:id)
+// ============================================================================
+
+export const POST_RESCHEDULE_SCHEMA = z.object({
+  // Same shape as PUBLISH_SCHEMA.scheduledAt — ISO date, must be in the
+  // future. PATCH /api/posts/:id re-delays every QUEUED target job to it.
+  scheduledAt: z
+    .string()
+    .datetime()
+    .refine(
+      (val) => new Date(val).getTime() > Date.now(),
+      'scheduledAt must be in the future',
+    ),
+});
+
+// ============================================================================
 // Type exports (for use in controllers + services)
 // ============================================================================
 
@@ -313,3 +360,7 @@ export type ConnectDiscordInput = z.infer<typeof CONNECT_DISCORD_SCHEMA>;
 export type ConnectTelegramInput = z.infer<typeof CONNECT_TELEGRAM_SCHEMA>;
 export type ConnectBlueskyInput = z.infer<typeof CONNECT_BLUESKY_SCHEMA>;
 export type ConnectTwitterCookieInput = z.infer<typeof CONNECT_TWITTER_COOKIE_SCHEMA>;
+export type TagCreateInput = z.infer<typeof TAG_CREATE_SCHEMA>;
+export type TagUpdateInput = z.infer<typeof TAG_UPDATE_SCHEMA>;
+export type PostCardTagAttachInput = z.infer<typeof POSTCARD_TAG_ATTACH_SCHEMA>;
+export type PostRescheduleInput = z.infer<typeof POST_RESCHEDULE_SCHEMA>;

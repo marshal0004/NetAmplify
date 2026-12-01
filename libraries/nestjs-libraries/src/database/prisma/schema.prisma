@@ -1,12 +1,13 @@
 // /home/z/my-project/netamplify-app/libraries/nestjs-libraries/src/database/prisma/schema.prisma
 // NetAmplify — Prisma schema (v2.0, Phase 2 rewrite).
 //
-// 9 models per docs/04-DATABASE.md:
+// 11 models per docs/04-DATABASE.md (+ Tag, PostCardTag added additively for
+// the M6 tags panel):
 //   User, Profile, PostCard, ProjectMedia, Connection, Post, PostTarget,
-//   QuotaUsage, AuditLog
+//   QuotaUsage, AuditLog, Tag, PostCardTag
 //
-// 4 enums per docs/04-DATABASE.md:
-//   Platform, ConnectionType, ConnectionStatus, PostTargetStatus
+// 5 enums:
+//   Platform, ConnectionType, ConnectionStatus, PostTargetStatus, Role
 //
 // Rules:
 //   - credentialsCipher is the ONLY credential column; stores AES-256-GCM
@@ -84,6 +85,13 @@ enum PostTargetStatus {
   SKIPPED     /// deliberately skipped (X quota, connection removed, etc.)
 }
 
+/// App account role. ADMIN unlocks the /api/admin/* panel (M8);
+/// every existing account defaults to USER.
+enum Role {
+  USER
+  ADMIN
+}
+
 // ============================================================================
 // Models
 // ============================================================================
@@ -95,6 +103,7 @@ model User {
   email String @unique
   passwordHash String
   name String
+  role Role @default(USER)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -103,6 +112,7 @@ model User {
   connections Connection[]
   posts Post[]
   auditLogs AuditLog[]
+  tags Tag[]
 
   @@index([email])
 }
@@ -141,6 +151,7 @@ model PostCard {
 
   media ProjectMedia[]
   posts Post[]
+  postCardTags PostCardTag[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -204,6 +215,11 @@ model Post {
   postCard PostCard @relation(fields: [postCardId], references: [id], onDelete: Cascade)
 
   requestId String? @unique // client idempotency key
+
+  // When the publish was scheduled for (M3 calendar reschedule).
+  // Null when the post was published immediately. Additive column —
+  // PATCH /api/posts/:id updates it.
+  scheduledAt DateTime?
 
   targets PostTarget[]
   createdAt DateTime @default(now())
@@ -270,4 +286,41 @@ model AuditLog {
 
   @@index([userId, createdAt])
   @@index([action, createdAt])
+}
+
+// ============================================================================
+// Tags (M6 — additive)
+// ============================================================================
+
+/// A user-owned tag label (name unique per user, hex color) that can be
+/// attached to PostCards via PostCardTag. Additive model — new endpoints:
+/// GET/POST/PATCH/DELETE /api/tags + POST/DELETE /api/postcards/:id/tags.
+model Tag {
+  id String @id @default(cuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name String @db.VarChar(50)
+  color String @db.VarChar(7) // hex color, "#RRGGBB" (Zod-enforced)
+
+  postCardTags PostCardTag[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, name]) // name unique per user
+  @@index([userId])
+}
+
+/// Join table: which PostCards carry which Tags. Composite PK
+/// (postCardId, tagId); both sides cascade so deleting a PostCard or a
+/// Tag removes the attach rows automatically.
+model PostCardTag {
+  postCardId String
+  postCard PostCard @relation(fields: [postCardId], references: [id], onDelete: Cascade)
+
+  tagId String
+  tag Tag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([postCardId, tagId])
+  @@index([tagId])
 }

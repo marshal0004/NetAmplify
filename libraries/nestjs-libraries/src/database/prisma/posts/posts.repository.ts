@@ -91,6 +91,39 @@ export class PostRepository {
     ]);
     return { items, total, page, pageSize };
   }
+
+  /**
+   * Update a Post's scheduledAt (additive M3 reschedule endpoint:
+   * PATCH /api/posts/:id). Ownership-scoped — returns null if the post
+   * doesn't belong to the user.
+   */
+  async updateScheduledAt(
+    userId: string,
+    id: string,
+    scheduledAt: Date,
+  ): Promise<Post | null> {
+    const existing = await this.findById(userId, id);
+    if (!existing) return null;
+    return this._prisma.post.update({
+      where: { id },
+      data: { scheduledAt },
+    });
+  }
+
+  /**
+   * Delete a Post + its PostTargets (cascade per schema) for the owning
+   * user (additive M3 cancel endpoint: DELETE /api/posts/:id).
+   *
+   * BullMQ jobs for the deleted targets are intentionally left in the
+   * queue — the worker's target lookup misses and the job completes as a
+   * no-op (queue.worker.ts logs "Target not found — skipping job").
+   */
+  async deleteById(userId: string, id: string): Promise<boolean> {
+    const existing = await this.findById(userId, id);
+    if (!existing) return false;
+    await this._prisma.post.delete({ where: { id } }); // PostTargets cascade
+    return true;
+  }
 }
 
 @Injectable()

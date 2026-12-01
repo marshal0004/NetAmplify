@@ -16,7 +16,7 @@ import { ConnectionRepository } from '@netamplify/nestjs-libraries/database/pris
 import { QuotaService } from '@netamplify/nestjs-libraries/database/prisma/quota/quota.service';
 import { AuditLogService } from '@netamplify/nestjs-libraries/database/prisma/audit/audit.service';
 import { ServiceError } from '@netamplify/nestjs-libraries/services/error.mapper';
-import { PUBLISH_SCHEMA, type PublishInput } from '@netamplify/nestjs-libraries/validation/schemas';
+import { PUBLISH_SCHEMA, POST_RESCHEDULE_SCHEMA, type PublishInput, type PostRescheduleInput } from '@netamplify/nestjs-libraries/validation/schemas';
 import type { Platform, Post, PostTarget } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -335,6 +335,119 @@ export class PublishService {
       throw new ServiceError('NOT_FOUND', `Post ${postId} not found`);
     }
     return this.toView(post);
+  }
+
+  /**
+   * Reschedule a Post (additive M3 endpoint: PATCH /api/posts/:id).
+   *
+   * 1. Validate scheduledAt (ISO string, in the future)
+   * 2. Verify ownership (404 if the post isn't the requesting user's)
+   * 3. Update Post.scheduledAt
+   * 4. For every QUEUED target: drop its pending BullMQ job and re-add it
+   *    with the new delay (same jobId = target.id, mirroring publish())
+   * 5. Return the updated post view (same shape as GET /api/posts/:id)
+   *
+   * Jobs already mid-flight (PUBLISHING targets) are untouched — only
+   * QUEUED targets are rescheduled; SUCCESS/FAILED/SKIPPED are final.
+   */
+  async reschedule(
+    userId: string,
+    postId: string,
+    rawInput: unknown,
+  ): Promise<PublishResultView> {
+    // 1. Validate input
+    const parsed = POST_RESCHEDULE_SCHEMA.safeParse(rawInput);
+    if (!parsed.success) {
+      const fieldErrors: Record<string, string> = {};
+      for (const issue of parsed.error.issues) {
+        const path = issue.path.join('.') || '_';
+        if (!fieldErrors[path]) fieldErrors[path] = issue.message;
+      }
+      const firstIssue = parsed.error.issues[0];
+      const message = firstIssue
+        ? `Invalid reschedule input: ${firstIssue.path.join('.') || 'input'} — ${firstIssue.message}`
+        : 'Invalid reschedule input';
+      throw new ServiceError('VALIDATION_ERROR', message, fieldErrors, parsed.error);
+    }
+    const input = parsed.data as PostRescheduleInput;
+
+    // 2. Verify ownership + load targets
+    const post = await this._posts.findById(userId, postId);
+    if (!post) {
+      throw new ServiceError('NOT_FOUND', `Post ${postId} not found`);
+    }
+
+    const queuedTargets = post.targets.filter((t) => t.status === 'QUEUED');
+    if (queuedTargets.length === 0) {
+      throw new ServiceError(
+        'CONFLICT',
+        `Cannot reschedule — post ${postId} has no QUEUED targets`,
+      );
+    }
+
+    // 3. Persist the new scheduledAt on the Post
+    const scheduledAt = new Date(input.scheduledAt);
+    await this._posts.updateScheduledAt(userId, postId, scheduledAt);
+
+    // 4. Re-delay each QUEUED target's BullMQ job.
+    // Same math as publish(): delay = max(0, scheduledAt - now).
+    const delayMs = Math.max(0, scheduledAt.getTime() - Date.now());
+    for (const target of queuedTargets) {
+      // Remove the previously-enqueued job (jobId = target.id). If the job
+      // is locked/active BullMQ refuses removal — catch and leave it; the
+      // re-add below is then a duplicate-id no-op and that single target
+      // simply keeps its original timing.
+      try {
+        const job = await this._publishQueue.getJob(target.id);
+        if (job) {
+          await job.remove();
+        }
+      } catch {
+        // job is being processed right now — nothing to reschedule
+      }
+      await this._publishQueue.add(
+        'publish',
+        {
+          postTargetId: target.id,
+          postId: post.id,
+          userId,
+          postCardId: post.postCardId,
+          platform: target.platform,
+          connectionId: target.connectionId,
+        },
+        {
+          jobId: target.id, // dedup by target id
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 10_000 },
+          delay: delayMs,
+        },
+      );
+    }
+
+    // 5. Return the updated view
+    const updated = await this._posts.findById(userId, postId);
+    if (!updated) {
+      throw new ServiceError('INTERNAL', 'Failed to load post after reschedule');
+    }
+    return this.toView(updated);
+  }
+
+  /**
+   * Cancel + delete a Post (additive M3 endpoint: DELETE /api/posts/:id).
+   *
+   * Deletes the Post row; PostTargets cascade per schema. Ownership is
+   * enforced by the scoped findById (404 for anyone else's post).
+   *
+   * BullMQ jobs are intentionally left in the queue — the worker's target
+   * lookup misses on deleted targets and the job completes as a no-op
+   * ("Target not found — skipping job"), so no stale rows are written.
+   */
+  async cancel(userId: string, postId: string): Promise<void> {
+    const post = await this._posts.findById(userId, postId);
+    if (!post) {
+      throw new ServiceError('NOT_FOUND', `Post ${postId} not found`);
+    }
+    await this._posts.deleteById(userId, postId);
   }
 
   /**

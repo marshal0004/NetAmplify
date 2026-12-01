@@ -5,7 +5,7 @@
 // AuthService owns auth-specific logic (password hashing, token gen).
 
 import { Injectable, Inject } from '@nestjs/common';
-import { UserRepository } from './users.repository';
+import { UserRepository, type UserAdminRecord } from './users.repository';
 import type { User, Prisma } from '@prisma/client';
 
 @Injectable()
@@ -31,6 +31,11 @@ export class UsersService {
 
   updatePasswordHash(userId: string, passwordHash: string): Promise<void> {
     return this._userRepo.updatePasswordHash(userId, passwordHash);
+  }
+
+  /** List all users (M8 admin panel — see UserRepository.listAll). */
+  listAll(): Promise<UserAdminRecord[]> {
+    return this._userRepo.listAll();
   }
 
   hardDelete(userId: string): Promise<void> {

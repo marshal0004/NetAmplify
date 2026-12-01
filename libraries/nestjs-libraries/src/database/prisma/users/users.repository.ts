@@ -10,6 +10,12 @@ import { Injectable, Inject } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import type { User, Prisma } from '@prisma/client';
 
+/** User row shape returned by listAll() — never includes passwordHash. */
+export type UserAdminRecord = Pick<
+  User,
+  'id' | 'email' | 'name' | 'role' | 'createdAt'
+>;
+
 @Injectable()
 export class UserRepository {
   constructor(@Inject(PrismaService) private readonly _prisma: PrismaService) {}
@@ -62,6 +68,27 @@ export class UserRepository {
     await this._prisma.user.update({
       where: { id: userId },
       data: { passwordHash },
+    });
+  }
+
+  /**
+   * List all users (M8 admin panel: GET /api/admin/users). Additive —
+   * NOT user-scoped by design (admin-only route; the AdminGuard enforces
+   * role === 'ADMIN' before the controller runs).
+   *
+   * Selects only the fields the admin table shows; passwordHash is never
+   * fetched from the DB at all.
+   */
+  async listAll(): Promise<UserAdminRecord[]> {
+    return this._prisma.user.findMany({
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
     });
   }
 

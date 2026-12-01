@@ -387,12 +387,14 @@ export class AuthService {
 
   /**
    * Get the current user by id (used by /api/auth/me). Returns null if not
-   * found (caller maps null → 401). Strips passwordHash.
+   * found (caller maps null → 401). Strips passwordHash. Includes `role`
+   * ('USER' | 'ADMIN') so the client can gate the M8 admin panel.
    */
   async getCurrentUser(userId: string): Promise<{
     id: string;
     email: string;
     name: string;
+    role: string;
   } | null> {
     const user = await this._users.findById(userId);
     if (!user) return null;
@@ -400,6 +402,7 @@ export class AuthService {
       id: user.id,
       email: user.email,
       name: user.name,
+      role: user.role,
     };
   }
 

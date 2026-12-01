@@ -97,13 +97,16 @@ export class AuthController {
 
   /**
    * GET /api/auth/me
-   * Returns 200 { id, email, name }
+   * Returns 200 { id, email, name, role } — role is 'USER' | 'ADMIN'
+   * (additive field for the M8 admin panel gating).
    * Errors: 401 (UNAUTHENTICATED)
    */
   @Get('me')
   @UseGuards(JwtAuthGuard)
   @HttpCode(200)
-  async me(@Req() req: Request): Promise<{ id: string; email: string; name: string }> {
+  async me(
+    @Req() req: Request
+  ): Promise<{ id: string; email: string; name: string; role: string }> {
     const userId = getUserId(req);
     const user = await this._auth.getCurrentUser(userId);
     if (!user) {

@@ -12,7 +12,7 @@
 //   Chromium on the backend, which uses real BoringSSL TLS (passes WAF).
 
 import {
-  Body, Controller, Get, HttpCode, Param, Post, Query, Req, UseGuards, Inject } from '@nestjs/common';
+  Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, UseGuards, Inject } from '@nestjs/common';
 import type { Request } from 'express';
 import { PublishService, type PublishResultView } from './publish.service';
 import { PlaywrightPublishService } from './playwright-publish.service';
@@ -100,6 +100,42 @@ export class PublishController {
   async get(@Param('id') id: string, @Req() req: Request): Promise<PublishResultView> {
     try {
       return await this._publish.get(getUserId(req), id);
+    } catch (e) {
+      throw errorMapper(e);
+    }
+  }
+
+  /**
+   * PATCH /api/posts/:id (additive M3 — reschedule)
+   * Body: { scheduledAt: <ISO date string> }
+   * Re-delays every QUEUED target of the post to the new time and updates
+   * Post.scheduledAt. Returns the updated post view (same shape as GET).
+   * Errors: 400 (validation), 404 (not owner / missing), 409 (no QUEUED targets).
+   */
+  @Patch('api/posts/:id')
+  @HttpCode(200)
+  async reschedule(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: Request,
+  ): Promise<PublishResultView> {
+    try {
+      return await this._publish.reschedule(getUserId(req), id, body);
+    } catch (e) {
+      throw errorMapper(e);
+    }
+  }
+
+  /**
+   * DELETE /api/posts/:id (additive M3 — cancel)
+   * Deletes the Post + its PostTargets for the owning user.
+   * Errors: 404 (not owner / missing). BullMQ jobs are left to no-op.
+   */
+  @Delete('api/posts/:id')
+  @HttpCode(204)
+  async cancel(@Param('id') id: string, @Req() req: Request): Promise<void> {
+    try {
+      await this._publish.cancel(getUserId(req), id);
     } catch (e) {
       throw errorMapper(e);
     }

@@ -77,3 +77,18 @@ apps/web/src/lib/auth.tsx | - | + getTokenCookie() export | OAuth redirect + raw
 
 ## M9 — Cleanup
 (pending)
+
+## M3/M6/M8 backend (additive endpoints)
+
+Backend-only milestone implementing the approved additive API contract (apps/web/CONVENTIONS.md "New additive endpoints"). No existing behavior modified; new models/columns are additive (Prisma client regenerates from this schema on next `pnpm run prisma-generate` — no migration was run in this sandbox, no Postgres available).
+
+libraries/nestjs-libraries/src/database/prisma/schema.prisma | - | + enum Role {USER,ADMIN}; User.role @default(USER); Post.scheduledAt DateTime?; + Tag (name unique-per-user, hex color) + PostCardTag (composite PK postCardId+tagId, both sides cascade) | data model for role-gated admin panel, tags panel, calendar reschedule
+libraries/nestjs-libraries/src/validation/schemas.ts | - | + TAG_NAME/TAG_COLOR/TAG_CREATE/TAG_UPDATE/POSTCARD_TAG_ATTACH/POST_RESCHEDULE schemas + type exports | server-side Zod for the new endpoints (repo single-source-of-truth convention)
+libraries/nestjs-libraries/src/database/prisma/posts/posts.repository.ts | - | + updateScheduledAt(userId,id,date) + deleteById(userId,id) | ownership-scoped repo methods backing PATCH/DELETE /api/posts/:id
+libraries/nestjs-libraries/src/database/prisma/tags/tags.repository.ts | - | New TagRepository + PostCardTagRepository | userId-scoped tag CRUD + join-row ops (repository-in-library pattern, like posts)
+libraries/nestjs-libraries/src/database/prisma/users/users.repository.ts + users.service.ts | - | + listAll() — select id,email,name,role,createdAt only | admin user table source; passwordHash never fetched
+apps/backend/src/services/auth/auth.service.ts + strategies/jwt.strategy.ts + api/routes/auth.controller.ts | - | /api/auth/me + JwtStrategy now return `role` ('USER'|'ADMIN') | M8 admin gating needs role on the client and on req.user for AdminGuard
+apps/backend/src/services/publish/publish.controller.ts + publish.service.ts | - | + PATCH /api/posts/:id {scheduledAt} — validates, updates Post.scheduledAt, re-delays every QUEUED BullMQ job, returns post view; + DELETE /api/posts/:id — deletes Post+PostTargets (cascade), BullMQ jobs left to no-op in the worker | M3 calendar drag-reschedule + cancel; Vite History.tsx had no cancel endpoint, this is new surface per the approved contract
+apps/backend/src/services/tags/tags.controller.ts + tags.service.ts + tags.module.ts | - | New: GET/POST/PATCH/DELETE /api/tags + POST /api/postcards/:id/tags {tagId} + DELETE /api/postcards/:id/tags/:tagId | M6 tags panel CRUD; JwtAuthGuard + userId scoping + Zod validation, attach idempotent, 404 on non-owned card/tag
+apps/backend/src/services/admin/admin.guard.ts + admin.service.ts + admin.controller.ts + admin.module.ts | - | New: GET /api/admin/users behind AdminGuard (extends JwtAuthGuard; role !== 'ADMIN' → 403 FORBIDDEN) | M8 admin panel user table
+apps/backend/src/api/api.module.ts | - | + TagsModule + AdminModule in imports/exports | register the additive modules

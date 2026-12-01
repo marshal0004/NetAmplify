@@ -31,11 +31,15 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
    * downstream handlers always have fresh user data — even if the user was
    * renamed/deleted since the token was issued. If the user is gone, throw
    * to fail the strategy (NestJS maps to 401).
+   *
+   * `role` is included so guards (e.g. AdminGuard) and handlers can check
+   * 'ADMIN' without a second DB read.
    */
   async validate(payload: JwtPayload): Promise<{
     id: string;
     email: string;
     name: string;
+    role: string;
   }> {
     if (!payload.sub) {
       throw new Error('JWT payload missing sub (user id)');
