@@ -3,11 +3,16 @@
   "milestones": {
     "M0": {
       "status": "GATE_PASSED",
-      "last_commit": "pending",
+      "last_commit": "55b6b28",
       "gate_evidence_paths": ["baseline: 604/604 tests pass", "ADAPTATIONS.md", "ATTEMPTS.md"],
-      "notes": "Environment bring-up BLOCKED: no docker/postgres/redis in sandbox. Using fallback: static + unit tests. Browser/e2e gates marked BLOCKED with reason."
+      "notes": "Environment bring-up BLOCKED: no docker/postgres/redis in sandbox. Using fallback: static + unit tests. Browser/e2e gates BLOCKED."
     },
-    "M1": { "status": "IN_PROGRESS", "last_commit": null, "gate_evidence_paths": [] },
+    "M1": {
+      "status": "IN_PROGRESS",
+      "last_commit": "pending",
+      "gate_evidence_paths": ["apps/web typecheck exit 0", "758 Postiz files mirrored to apps/web/src/gitroom/"],
+      "notes": "Mirrored Postiz frontend+libraries (758 files). tsconfig @gitroom/* aliases set. Mirrored files excluded from compile (132 errors from missing npm deps: @copilotkit, @sentry, @solana, @stripe, @dub, react-i18next, slate). App's own code compiles clean. Compat module + layout port + auth verification still TODO."
+    },
     "M2": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] },
     "M3": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] },
     "M4": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] },
@@ -18,14 +23,15 @@
     "M9": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] }
   },
   "next_actions": [
-    "M1: Mirror Postiz folder structure into apps/web/src/gitroom/ (frontend + react + helpers + nestjs-libraries)",
-    "M1: Set tsconfig paths for @gitroom/* aliases",
-    "M1: Create postiz-compat NestJS module (auth + integrations/list endpoints)",
-    "M1: Port Postiz layout.component.tsx + one authenticated page",
-    "M1: Typecheck + curl compat endpoints"
+    "M1: Install missing npm deps for Postiz layout (@sentry/nextjs, react-i18next, @copilotkit/*, clsx, dayjs, swr, zustand, react-dnd, @uppy/react) — OR create a simplified layout that doesn't use them",
+    "M1: Create postiz-compat NestJS module (auth/me + integrations/list endpoints backed by NetAmplify services)",
+    "M1: Port Postiz layout.component.tsx (simplified — strip Sentry/CopilotKit/Stripe/i18n) + TopMenu sidebar",
+    "M1: Verify login works via curl against compat endpoints",
+    "M1: Commit M1 gate evidence + update STATE.json"
   ],
   "open_blockers": [
-    { "what": "No docker/postgres/redis in sandbox", "exact_question": "Browser/e2e/VLM gates cannot be verified in this sandbox. User must run locally with docker-compose or local Postgres+Redis. All non-browser work continues." }
+    { "what": "No docker/postgres/redis in sandbox", "exact_question": "Browser/e2e/VLM gates cannot be verified. User must run locally: docker-compose up postgres redis OR install locally. All non-browser work continues." },
+    { "what": "132 typecheck errors in mirrored Postiz files from missing npm deps", "exact_question": "Need to install @copilotkit/*@sentry/*@solana/*@stripe/*@dub/analytics react-i18next slate zustand swr react-dnd @uppy/react @mantine/* chart.js — OR progressively include only the files needed per milestone + install their specific deps." }
   ],
   "attempt_counters": {},
   "reference_commits": {
