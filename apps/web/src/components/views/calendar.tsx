@@ -58,6 +58,7 @@ import { PLATFORMS, platformIcon, platformName } from '@/lib/platforms';
 import { isBrandMark, PlatformIcon } from '@/components/PlatformIcon';
 import { ChevronUpIcon, CrossIcon } from '@/components/ui/icons';
 import { PostRow } from '@/components/posts/post-row';
+import { ComposerModal } from '@/components/composer/composer-modal';
 import {
   isUpcoming,
   loadAllPosts,
@@ -174,6 +175,8 @@ export interface CalendarContextValue {
   clearError: () => void;
   /** postiz toasts errors; NetAmplify renders them inline (shell.tsx note). */
   showError: (message: string) => void;
+  /** M5: open the composer (the postiz add/edit modal) on a calendar slot. */
+  openComposer: (date?: Dayjs) => void;
 }
 
 export const CalendarContext = createContext<CalendarContextValue>({
@@ -197,6 +200,7 @@ export const CalendarContext = createContext<CalendarContextValue>({
   error: null,
   clearError: () => {},
   showError: () => {},
+  openComposer: () => {},
 });
 
 export const useCalendar = () => useContext(CalendarContext);
@@ -250,8 +254,18 @@ function getDateRange(
   }
 }
 
-export const CalendarProvider: FC<{ children: ReactNode }> = ({ children }) => {
+export const CalendarProvider: FC<{
+  children: ReactNode;
+}> = ({ children }) => {
   const token = getTokenCookie();
+
+  // M5: the add/edit composer modal state (postiz opens the AddEditModal
+  // from the calendar slots; the provider owns it so every cell reaches it)
+  const [composer, setComposer] = useState<{ date?: Dayjs } | null>(null);
+  const openComposer = useCallback(
+    (date?: Dayjs) => setComposer({ date }),
+    []
+  );
 
   // postiz toasts errors; NetAmplify renders them inline (shell.tsx note) —
   // the context carries the error slot the views render as a banner
@@ -431,11 +445,27 @@ export const CalendarProvider: FC<{ children: ReactNode }> = ({ children }) => {
     error,
     clearError,
     showError,
+    openComposer,
   };
 
   return (
     <CalendarContext.Provider value={value}>
       {children}
+      {/* M5: the composer modal the calendar slots open (postiz opens the
+          AddEditModal per slot; a publish refreshes the calendar posts).
+          Conditionally mounted so each open gets a fresh editor instance —
+          tiptap content is set at creation (postiz mounts per open too). */}
+      {composer !== null && (
+        <ComposerModal
+          open
+          date={composer?.date}
+          onClose={() => setComposer(null)}
+          onPublished={() => {
+            setComposer(null);
+            reloadCalendarView();
+          }}
+        />
+      )}
     </CalendarContext.Provider>
   );
 };
@@ -937,6 +967,7 @@ export const CalendarColumn: FC<{
     loading,
     currentHour,
     showError,
+    openComposer,
   } = useCalendar();
 
   const postList = useMemo(() => {
@@ -1024,14 +1055,14 @@ export const CalendarColumn: FC<{
   );
 
   // postiz opens the add/edit composer here (or the connect-providers modal
-  // when no channel is connected). NetAmplify's composer is M5 — with no
-  // connected platforms the affordance leads to the Connect page, otherwise
-  // it stays inert until then.
+  // when no channel is connected) — the M5 composer takes the slot's date
   const addModal = useCallback(() => {
     if (!integrations.length) {
       router.push('/connections');
+      return;
     }
-  }, [integrations, router]);
+    openComposer(getDate);
+  }, [integrations, router, openComposer, getDate]);
 
   const { deletePost, openPost } = usePostActions();
 
@@ -1149,7 +1180,7 @@ export const CalendarColumn: FC<{
             onClick={addModal}
             title={
               integrations.length
-                ? 'The composer lands in M5 — drag posts to reschedule them'
+                ? 'Create a post'
                 : 'Connect a platform to start posting'
             }
           >

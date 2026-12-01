@@ -203,16 +203,26 @@ export function DashboardView() {
 
         {/* Next upcoming posts */}
         <div className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-[12px]">
             <h2 className="text-[15px] font-[600] text-newTextColor">
               Next upcoming posts
             </h2>
-            <Link
-              href="/calendar"
-              className="text-[13px] text-btnPrimary hover:underline"
-            >
-              View calendar →
-            </Link>
+            <div className="flex items-center gap-[12px]">
+              {/* M5: the composer route (postiz launches.component.tsx keeps a
+                  create-post affordance above the calendar column) */}
+              <Link
+                href="/compose"
+                className="flex h-[36px] items-center rounded-[8px] bg-btnPrimary px-[14px] text-[13px] font-[600] text-white hover:opacity-90"
+              >
+                New post
+              </Link>
+              <Link
+                href="/calendar"
+                className="text-[13px] text-btnPrimary hover:underline"
+              >
+                View calendar →
+              </Link>
+            </div>
           </div>
 
           {upcoming.length === 0 ? (

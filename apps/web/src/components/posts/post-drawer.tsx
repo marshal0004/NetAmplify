@@ -49,6 +49,7 @@ import { getTokenCookie } from '@/lib/auth';
 import { PlatformIcon } from '@/components/PlatformIcon';
 import { platformIcon, platformName } from '@/lib/platforms';
 import { CrossIcon } from '@/components/ui/icons';
+import { ComposerModal } from '@/components/composer/composer-modal';
 import {
   postDate,
   postState,
@@ -304,6 +305,9 @@ function PostDrawer({
 }) {
   const [active, setActive] = useState(ids[0]);
   const token = getTokenCookie();
+  // M5: the composer editing this post's PostCard (a queued post keeps its
+  // card — the composer reuses it instead of recreating one)
+  const [editing, setEditing] = useState(false);
   const {
     data: post,
     isLoading,
@@ -311,6 +315,15 @@ function PostDrawer({
   } = useSWR(
     token && active ? ['publish-post', token, active] : null,
     () => api.publish.get(token!, active),
+    { revalidateOnFocus: false },
+  );
+  // the full PostCard of the post being edited (postCardRef is only a
+  // projection — the composer needs repo/live/cover URLs too)
+  const { data: editCard } = useSWR(
+    editing && token && post?.post.postCardId
+      ? ['drawer-postcard', token, post.post.postCardId]
+      : null,
+    () => api.postcards.get(token!, post!.post.postCardId!),
     { revalidateOnFocus: false },
   );
   // Group fetch (postflare: one content across N accounts → tab strip).
@@ -363,7 +376,20 @@ function PostDrawer({
           'Post'
         )
       }
-      footer={p && <Actions post={p} onClose={onClose} onChanged={onChanged} />}
+      footer={
+        p && (
+          <Actions
+            post={p}
+            onClose={onClose}
+            onChanged={onChanged}
+            onEdit={
+              postState(p) === 'QUEUED' && p.postCardId
+                ? () => setEditing(true)
+                : undefined
+            }
+          />
+        )
+      }
     >
       {ids.length > 1 && (
         <div className="flex gap-[6px] overflow-x-auto border-b border-newTableBorder px-[20px] py-[10px]">
@@ -407,6 +433,23 @@ function PostDrawer({
         </div>
       ) : (
         <PostBody post={p} onChanged={onChanged} refresh={() => void mutate()} />
+      )}
+      {/* M5: the composer editing this post — the card is reused, the
+          publish re-issues the post; the composer portal (z-[300]) sits
+          above the drawer (z-[200]) */}
+      {editing && editCard && p && (
+        <ComposerModal
+          open
+          postCard={editCard}
+          initialPlatforms={p.targets.map((t) => t.platform)}
+          scheduledAt={p.scheduledAt}
+          onClose={() => setEditing(false)}
+          onPublished={() => {
+            setEditing(false);
+            void mutate();
+            onChanged?.();
+          }}
+        />
       )}
     </Drawer>
   );
@@ -783,10 +826,13 @@ function Actions({
   post,
   onClose,
   onChanged,
+  onEdit,
 }: {
   post: CalendarPost;
   onClose: () => void;
   onChanged?: () => void;
+  /** M5: open the composer on this post's PostCard (queued posts only). */
+  onEdit?: () => void;
 }) {
   const actions = usePostActions(onChanged);
   const [busy, setBusy] = useState<string | null>(null);
@@ -805,6 +851,17 @@ function Actions({
 
   return (
     <>
+      {/* Edit: the M5 composer on this post's PostCard (postiz opens the
+          add/edit modal on queued posts) */}
+      {onEdit && (
+        <button
+          type="button"
+          onClick={onEdit}
+          className="flex h-[36px] items-center gap-[8px] rounded-[8px] border border-newTableBorder px-[14px] text-[13px] font-[500] text-newTextColor transition hover:bg-boxHover"
+        >
+          Edit post
+        </button>
+      )}
       {/* Cancel a scheduled post (postflare: scheduled → Cancel) */}
       {state === 'QUEUED' && (
         <button

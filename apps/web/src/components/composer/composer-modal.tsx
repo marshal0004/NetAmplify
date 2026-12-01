@@ -1,0 +1,758 @@
+'use client';
+
+// NetAmplify Web — Composer modal (M5).
+//
+// Ported from postiz apps/frontend/src/components/new-launch/add.edit.modal.tsx
+// + manage.modal.tsx (1651 lines) — the two-column full-screen composer
+// layout: left (#social-content, the editor column) / right (the preview
+// column) / bottom action bar, with postiz's classes. Adapted to
+// NetAmplify's PostCard + publish contract (see ADAPTATIONS.md "M5"):
+//   - the postiz launch store (zustand) → this component's React state; the
+//     editor, char counts and previews all receive props
+//   - post fields: title/summary/description (TipTap)/techStack/repoUrl/
+//     liveUrl/imageUrl — the PostCard model; description is the single
+//     "post" (no postiz threads/comments/delays/repeater/tags/sets)
+//   - per-platform picker: connected platforms ONLY (api.connections.list,
+//     the 10 in lib/platforms, X merged to one TWITTER_COOKIE-preferred row)
+//   - scheduling: postiz's DatePicker → a native datetime-local input in a
+//     postiz-styled wrapper (milestone instruction)
+//   - save: postiz's save/draft/update split → Publish Now / Schedule; a
+//     NetAmplify post is QUEUED at creation, so there is no draft button
+//     (dropped, logged). Publish creates/updates the PostCard first
+//     (api.postcards.create/update) then api.publish.publish(cardId,
+//     platforms, requestId, scheduledAt?) — editing reuses the card
+//   - deletePost/toaster → dropped / inline error banner (M3/M4 precedent)
+//   - mobile: postiz MobileTopBar + BottomSheets → a compact top bar with an
+//     Edit/Preview tab toggle; the modal is full-screen on phones
+
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
+import clsx from 'clsx';
+import dayjs, { type Dayjs } from 'dayjs';
+import useSWR from 'swr';
+import { api, type Connection, type PostCard } from '@/lib/api';
+import { getTokenCookie } from '@/lib/auth';
+import {
+  PLATFORMS,
+  platformIcon,
+  platformName,
+} from '@/lib/platforms';
+import { PlatformIcon, isBrandMark } from '@/components/PlatformIcon';
+import { Input } from '@/components/ui/input';
+import { CrossIcon, PlusIcon } from '@/components/ui/icons';
+import { Editor } from './editor';
+import type { CharIntegration } from './information.component';
+import {
+  ShowAllProviders,
+} from './previews/show.all.providers';
+import type { ComposerIntegration } from './previews/integration.context';
+import { stripHtmlValidation } from '@/lib/strip-html.validation';
+
+// postiz makeId (libraries/nestjs-libraries/src/services/make.is.ts) — the
+// publish requestId idempotency key
+const makeId = (length: number) => {
+  let text = '';
+  const possible =
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+  for (let i = 0; i < length; i += 1) {
+    text += possible.charAt(Math.floor(Math.random() * possible.length));
+  }
+  return text;
+};
+
+// postiz postValues (add.edit.modal.tsx): a plain-text card description is
+// split into paragraphs so the editor loads it as tiptap content
+const toHtml = (content: string) =>
+  /<p[\s>]/i.test(content)
+    ? content
+    : content
+        .split('\n')
+        .map((line: string) => `<p>${line}</p>`)
+        .join('');
+
+// datetime-local inputs take LOCAL time — the postiz DatePicker keeps the
+// user's zone, so the ISO → input conversion goes through dayjs
+const toLocalInput = (v?: string | null, d?: Dayjs) =>
+  v || d ? dayjs(v || d).format('YYYY-MM-DDTHH:mm') : '';
+
+export interface ComposerModalProps {
+  open: boolean;
+  onClose: () => void;
+  /** refresh hook after a publish (calendar refetch etc.) */
+  onPublished?: () => void;
+  /** editing an existing PostCard (a scheduled post of it) — reused, not recreated */
+  postCard?: PostCard;
+  /** the platforms of the post being edited (target platforms) */
+  initialPlatforms?: string[];
+  /** the scheduled time of the post being edited */
+  scheduledAt?: string | null;
+  /** preselected date (the calendar "+" affordance) */
+  date?: Dayjs;
+  /** 'modal' overlays the app; 'page' renders inline (the /compose route) */
+  variant?: 'modal' | 'page';
+}
+
+const FieldLabel = ({ children }: { children: ReactNode }) => (
+  <div className="text-[13px] font-[500] text-newTextColor">{children}</div>
+);
+
+export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
+  const {
+    open,
+    onClose,
+    onPublished,
+    postCard,
+    initialPlatforms,
+    scheduledAt,
+    date,
+    variant = 'modal',
+  } = props;
+
+  const token = getTokenCookie();
+
+  // ---- composer state (the postiz launch store, as React state) -----------
+  const [title, setTitle] = useState(postCard?.title || '');
+  const [summary, setSummary] = useState(postCard?.summary || '');
+  const [description, setDescription] = useState(postCard?.description || '');
+  const [techStack, setTechStack] = useState<string[]>(
+    postCard?.techStack || []
+  );
+  const [techInput, setTechInput] = useState('');
+  const [repoUrl, setRepoUrl] = useState(postCard?.repoUrl || '');
+  const [liveUrl, setLiveUrl] = useState(postCard?.liveUrl || '');
+  const [imageUrl, setImageUrl] = useState(postCard?.imageUrl || '');
+  const [scheduledAtLocal, setScheduledAtLocal] = useState(
+    toLocalInput(scheduledAt, date)
+  );
+  // selected connection ids
+  const [selected, setSelected] = useState<string[]>([]);
+  // the preview in view ('global' or a connection id)
+  const [current, setCurrent] = useState('global');
+  const [mobileTab, setMobileTab] = useState<'edit' | 'preview'>('edit');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // reset when the modal (re)opens with another card
+  useEffect(() => {
+    if (!open) return;
+    setTitle(postCard?.title || '');
+    setSummary(postCard?.summary || '');
+    setDescription(toHtml(postCard?.description || ''));
+    setTechStack(postCard?.techStack || []);
+    setTechInput('');
+    setRepoUrl(postCard?.repoUrl || '');
+    setLiveUrl(postCard?.liveUrl || '');
+    setImageUrl(postCard?.imageUrl || '');
+    setScheduledAtLocal(toLocalInput(scheduledAt, date));
+    setSelected([]);
+    setCurrent('global');
+    setMobileTab('edit');
+    setError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // ---- connected platforms (ONLY the 10, one X row) ----------------------
+  const { data: connections, isLoading: connectionsLoading } = useSWR(
+    token && open ? ['composer-connections', token] : null,
+    () => api.connections.list(token!),
+    { revalidateOnFocus: false }
+  );
+
+  // the M3 calendar mapping: the 10 platform ids, X merged to one
+  // TWITTER_COOKIE-preferred row; a row keeps its own real platform id for
+  // the publish call
+  const platformRows = useMemo(() => {
+    const byDisplay = new Map<string, Connection>();
+    for (const c of connections || []) {
+      if (!PLATFORMS.some((p) => p.id === c.platform)) continue;
+      if (c.platformUsername === null) continue; // not usable yet
+      const key = c.platform === 'TWITTER' ? 'TWITTER_COOKIE' : c.platform;
+      const prev = byDisplay.get(key);
+      if (!prev || prev.platform !== 'TWITTER_COOKIE') {
+        byDisplay.set(key, c);
+      }
+    }
+    return Array.from(byDisplay.values());
+  }, [connections]);
+
+  const integrations: ComposerIntegration[] = useMemo(
+    () =>
+      platformRows.map((c) => ({
+        id: c.id,
+        name: platformName(c.platform),
+        identifier: platformIcon(c.platform),
+        picture: '', // NetAmplify connections have no account avatar
+        display: c.platformUsername ? `@${c.platformUsername}` : undefined,
+      })),
+    [platformRows]
+  );
+
+  // editing preselects the post's platforms
+  useEffect(() => {
+    if (!open || !initialPlatforms?.length || !platformRows.length) return;
+    setSelected((prev) => {
+      if (prev.length) return prev;
+      const ids = platformRows
+        .filter((c) => initialPlatforms.includes(c.platform))
+        .map((c) => c.id);
+      if (ids.length) setCurrent(ids[0]);
+      return ids;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, platformRows]);
+
+  // connection id → char limit (backend PLATFORM_CONFIG, lib/platforms.ts)
+  const chars = useMemo(
+    () =>
+      Object.fromEntries(
+        platformRows.map((c) => {
+          const info = PLATFORMS.find((p) => p.id === c.platform);
+          return [c.id, info?.charLimit || 0];
+        })
+      ) as Record<string, number>,
+    [platformRows]
+  );
+
+  const selectedIntegrations = useMemo(
+    () => integrations.filter((p) => selected.includes(p.id)),
+    [integrations, selected]
+  );
+
+  const toggleIntegration = useCallback((id: string) => {
+    setSelected((prev) =>
+      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]
+    );
+    setCurrent(id);
+    setError(null);
+  }, []);
+
+  // ---- preview value (title + description + media) ------------------------
+  const media = useMemo(() => {
+    const urls = [imageUrl, ...(postCard?.mediaUrls || [])].filter(
+      Boolean
+    ) as string[];
+    return urls.map((path, i) => ({ path, id: `${path}-${i}` }));
+  }, [imageUrl, postCard?.mediaUrls]);
+
+  const value = useMemo(
+    () => [
+      {
+        id: 'global',
+        content: title
+          ? `<p><strong>${title}</strong></p>${description || ''}`
+          : description || '',
+        image: media,
+      },
+    ],
+    [title, description, media]
+  );
+
+  const descriptionText = useMemo(
+    () => stripHtmlValidation('normal', description || '', true),
+    [description]
+  );
+
+  const isPicture = media.length > 0;
+
+  // ---- tech chips ----------------------------------------------------------
+  const addTech = useCallback(() => {
+    const v = techInput.trim();
+    if (!v) return;
+    setTechStack((prev) =>
+      prev.includes(v) || prev.length >= 10 ? prev : [...prev, v]
+    );
+    setTechInput('');
+  }, [techInput]);
+
+  const removeTech = useCallback((v: string) => {
+    setTechStack((prev) => prev.filter((p) => p !== v));
+  }, []);
+
+  // ---- publish -------------------------------------------------------------
+  const validate = useCallback(
+    (mode: 'now' | 'schedule'): string | null => {
+      if (!title.trim()) return 'Title is required';
+      if (title.length > 120) return 'Title must be ≤120 chars';
+      if (!summary.trim()) return 'Summary is required';
+      if (summary.length > 200) return 'Summary must be ≤200 chars';
+      if (!descriptionText.trim() && !isPicture)
+        return 'Description is required';
+      if (descriptionText.length > 5000)
+        return 'Description must be ≤5000 chars';
+      if (!techStack.length)
+        return 'At least one tech tag is required';
+      if (!selected.length)
+        return 'Check the circles above — pick at least one platform';
+      if (mode === 'schedule') {
+        if (!scheduledAtLocal) return 'Pick a date to schedule';
+        if (dayjs(scheduledAtLocal).isBefore(dayjs()))
+          return 'The schedule date already passed';
+      }
+      return null;
+    },
+    [title, summary, descriptionText, isPicture, techStack, selected, scheduledAtLocal]
+  );
+
+  const publish = useCallback(
+    async (mode: 'now' | 'schedule') => {
+      const validationError = validate(mode);
+      if (validationError) {
+        setError(validationError);
+        return;
+      }
+      if (!token) return;
+
+      setLoading(true);
+      setError(null);
+      try {
+        const data = {
+          title: title.trim(),
+          summary: summary.trim(),
+          description:
+            description || `<p>${descriptionText.replace(/\n/g, '</p><p>')}</p>`,
+          techStack,
+          ...(repoUrl ? { repoUrl } : {}),
+          ...(liveUrl ? { liveUrl } : {}),
+          ...(imageUrl ? { imageUrl } : {}),
+        };
+
+        // the composer CREATES the PostCard first, then publishes it; an
+        // edit reuses the existing card
+        let cardId = postCard?.id;
+        if (cardId) {
+          await api.postcards.update(token, cardId, data);
+        } else {
+          const card = await api.postcards.create(
+            token,
+            data as Parameters<typeof api.postcards.create>[1]
+          );
+          cardId = card.id;
+        }
+
+        const platforms = platformRows
+          .filter((c) => selected.includes(c.id))
+          .map((c) => ({ platform: c.platform }));
+
+        await api.publish.publish(
+          token,
+          cardId!,
+          platforms,
+          makeId(32),
+          mode === 'schedule'
+            ? dayjs(scheduledAtLocal).toISOString()
+            : undefined
+        );
+
+        onPublished?.();
+        onClose();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Publish failed');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [
+      token,
+      validate,
+      title,
+      summary,
+      description,
+      descriptionText,
+      techStack,
+      repoUrl,
+      liveUrl,
+      imageUrl,
+      postCard,
+      platformRows,
+      selected,
+      scheduledAtLocal,
+      onPublished,
+      onClose,
+    ]
+  );
+
+  // ---- close guards (postiz askClose → confirm) ----------------------------
+  const askClose = useCallback(() => {
+    if (
+      (title || summary || description || selected.length) &&
+      !window.confirm(
+        'Are you sure you want to close this modal? (all data will be lost)'
+      )
+    ) {
+      return;
+    }
+    onClose();
+  }, [title, summary, description, selected, onClose]);
+
+  // Escape closes (the M4 drawer pattern)
+  useEffect(() => {
+    if (!open || variant === 'page') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        askClose();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, askClose, variant]);
+
+  // scroll lock while the modal overlays the app (M4 drawer pattern)
+  useEffect(() => {
+    if (!open || variant === 'page') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open, variant]);
+
+  const hasContent = !!(
+    title ||
+    summary ||
+    descriptionText ||
+    selected.length
+  );
+
+  const scheduleLabel = scheduledAtLocal
+    ? `Schedule · ${dayjs(scheduledAtLocal).format('MMM D, YYYY h:mm A')}`
+    : 'Schedule';
+
+  const charIntegrations: CharIntegration[] = selectedIntegrations.map(
+    (p) => ({ id: p.id, name: p.name, identifier: p.identifier })
+  );
+
+  const content = (
+    <div
+      className={clsx(
+        'w-full h-full flex-1 mobile:min-h-full flex relative',
+        variant === 'modal' ? 'p-[40px] mobile:p-0' : ''
+      )}
+    >
+      <div
+        className={clsx(
+          'flex flex-1 min-w-0 bg-newBgColorInner rounded-[20px] mobile:rounded-none flex-col',
+          variant === 'page' && 'rounded-none'
+        )}
+        role="dialog"
+        aria-modal={variant === 'modal'}
+        aria-label={postCard ? 'Edit post' : 'Create post'}
+      >
+        {/* mobile top bar (postiz MobileTopBar, reduced) */}
+        <div className="hidden mobile:flex items-center gap-[8px] px-[12px] h-[48px] border-b border-newBorder">
+          <button
+            type="button"
+            onClick={askClose}
+            aria-label="Close composer"
+            className="flex w-[36px] h-[36px] items-center justify-center rounded-[8px] text-textItemBlur hover:text-newTextColor"
+          >
+            <CrossIcon size={16} />
+          </button>
+          <div className="flex flex-1 justify-center gap-[4px]">
+            {(['edit', 'preview'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setMobileTab(tab)}
+                className={clsx(
+                  'px-[12px] h-[32px] rounded-[8px] text-[13px] font-[600] capitalize',
+                  mobileTab === tab
+                    ? 'bg-btnPrimary text-white'
+                    : 'bg-btnSimple text-textItemBlur'
+                )}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex-1 flex mobile:contents">
+          {/* -------- left column: the editor (postiz #social-content) --- */}
+          <div
+            className={clsx(
+              'flex flex-col flex-1 min-w-0 border-e border-newBorder mobile:border-e-0',
+              mobileTab === 'preview' && 'mobile:hidden'
+            )}
+          >
+            <div className="bg-newBgColor h-[65px] rounded-s-[20px] !rounded-b-[0] mobile:hidden flex items-center gap-[12px] px-[20px] text-[20px] font-[600]">
+              {postCard ? 'Edit Post' : 'Create Post'}
+            </div>
+            <div
+              id="social-content"
+              className="gap-[24px] mobile:gap-[16px] flex flex-col pe-[8px] pt-[20px] ps-[20px] mobile:px-[16px] mobile:pt-[12px] flex-1 overflow-x-hidden overflow-y-scroll mobile:overflow-y-visible scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
+            >
+              {/* platform picker (picks.socials.component.tsx) */}
+              <div className="flex w-full">
+                <div className="flex flex-1">
+                  {connectionsLoading ? (
+                    <div className="flex gap-[12px]">
+                      {Array.from({ length: 5 }).map((_, i) => (
+                        <div
+                          key={i}
+                          className="w-[42px] h-[42px] rounded-full bg-newSettings animate-pulse"
+                        />
+                      ))}
+                    </div>
+                  ) : !integrations.length ? (
+                    <div className="text-[13px] text-textItemBlur">
+                      No connected platform — connect one to publish.
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-[12px] flex-1">
+                      {integrations.map((integration) => {
+                        const isSelected = selected.includes(integration.id);
+                        return (
+                          <div
+                            key={integration.id}
+                            className="flex gap-[8px] items-center"
+                            title={integration.name}
+                          >
+                            <div
+                              onClick={() =>
+                                toggleIntegration(integration.id)
+                              }
+                              className={clsx(
+                                'cursor-pointer border-[2px] relative rounded-full flex justify-center items-center bg-fifth filter transition-all duration-500',
+                                isSelected
+                                  ? 'border-[#622FF6]'
+                                  : 'border-transparent',
+                                !isBrandMark(integration.identifier) &&
+                                  !isSelected &&
+                                  'grayscale'
+                              )}
+                            >
+                              <PlatformIcon
+                                identifier={integration.identifier}
+                                size={42}
+                                iconClassName={clsx(
+                                  'rounded-full transition-all min-w-[42px] min-h-[42px]',
+                                  isSelected ? 'border-[1.5px] border-[#000]' : 'border-transparent'
+                                )}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* PostCard fields */}
+              <div className="flex flex-1 gap-[16px] flex-col">
+                <Input
+                  label="Title"
+                  value={title}
+                  maxLength={120}
+                  placeholder="PostCard title (shown on the calendar)"
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+                <Input
+                  label="Summary"
+                  value={summary}
+                  maxLength={200}
+                  placeholder="One-line summary"
+                  onChange={(e) => setSummary(e.target.value)}
+                />
+
+                <div className="flex flex-col gap-[4px]">
+                  <FieldLabel>Description</FieldLabel>
+                  <Editor
+                    active
+                    value={description}
+                    onChange={setDescription}
+                    autoFocus
+                    chars={chars}
+                    isPicture={isPicture}
+                    selectedIntegrations={charIntegrations}
+                    current={current}
+                  />
+                </div>
+
+                {/* tech stack chips */}
+                <div className="flex flex-col gap-[4px]">
+                  <FieldLabel>Tech stack</FieldLabel>
+                  <div className="flex flex-wrap gap-[6px]">
+                    {techStack.map((tech) => (
+                      <div
+                        key={tech}
+                        className="flex items-center gap-[6px] rounded-[6px] bg-newColColor px-[8px] py-[4px] text-[13px] font-[500]"
+                      >
+                        {tech}
+                        <div
+                          onClick={() => removeTech(tech)}
+                          className="cursor-pointer text-textItemBlur hover:text-[#FF3F3F]"
+                          title={`Remove ${tech}`}
+                        >
+                          <CrossIcon size={10} />
+                        </div>
+                      </div>
+                    ))}
+                    <div className="flex items-center gap-[6px]">
+                      <input
+                        value={techInput}
+                        onChange={(e) => setTechInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addTech();
+                          }
+                        }}
+                        placeholder="Add tech (Enter)"
+                        className="w-[140px] min-h-[32px] px-[10px] py-[4px] rounded-[6px] border border-newTableBorder bg-newBgColorInner text-[13px] text-newTextColor placeholder:text-textItemBlur focus:outline-none focus:border-btnPrimary"
+                      />
+                      <button
+                        type="button"
+                        onClick={addTech}
+                        aria-label="Add tech tag"
+                        className="flex w-[32px] h-[32px] items-center justify-center rounded-[6px] bg-btnSimple cursor-pointer hover:bg-btnPrimary hover:text-white"
+                      >
+                        <PlusIcon size={14} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid gap-[12px] md:grid-cols-3 mobile:grid-cols-1">
+                  <Input
+                    label="Repo URL"
+                    value={repoUrl}
+                    placeholder="https://github.com/…"
+                    onChange={(e) => setRepoUrl(e.target.value)}
+                  />
+                  <Input
+                    label="Live URL"
+                    value={liveUrl}
+                    placeholder="https://…"
+                    onChange={(e) => setLiveUrl(e.target.value)}
+                  />
+                  <Input
+                    label="Cover image URL"
+                    value={imageUrl}
+                    placeholder="https://…/cover.png"
+                    onChange={(e) => setImageUrl(e.target.value)}
+                  />
+                </div>
+
+                {/* inline error banner (postiz toaster → inline, M3 precedent) */}
+                {error && (
+                  <div
+                    role="alert"
+                    className="text-[13px] text-[#FF3F3F] border border-[#FF3F3F]/40 rounded-[8px] px-[12px] py-[8px]"
+                  >
+                    {error}
+                  </div>
+                )}
+                <div className="pb-[16px] mobile:pb-[32px]" />
+              </div>
+            </div>
+          </div>
+
+          {/* -------- right column: the preview (postiz w-[580px]) ------- */}
+          <div
+            className={clsx(
+              'w-[580px] tablet:w-[440px] mobile:!w-full flex flex-col mobile:flex-1',
+              mobileTab === 'edit' && 'mobile:hidden'
+            )}
+          >
+            <div className="bg-newBgColor h-[65px] rounded-e-[20px] !rounded-b-[0] mobile:hidden flex items-center px-[20px] text-[20px] font-[600]">
+              <div className="flex-1">Post Preview</div>
+              <div className="cursor-pointer mobile:hidden">
+                <CrossIcon onClick={askClose} className="text-[#A3A3A3]" />
+              </div>
+            </div>
+            <div className="flex-1 relative">
+              <div className="absolute mobile:static top-0 p-[20px] pe-[8px] mobile:p-[16px] left-0 w-full h-full mobile:h-auto overflow-x-hidden overflow-y-scroll mobile:overflow-y-visible scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner">
+                <ShowAllProviders
+                  selectedIntegrations={selectedIntegrations}
+                  current={current}
+                  setCurrent={setCurrent}
+                  chars={chars}
+                  title={title}
+                  value={value}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* -------- bottom action bar (postiz h-[84px]) ----------------- */}
+        <div className="select-none h-[84px] py-[20px] border-t border-newBorder flex items-center mobile:h-auto mobile:min-h-[76px] mobile:py-[12px] mobile:px-[16px]">
+          <div className="flex-1 flex ps-[20px] mobile:ps-0 gap-[8px] items-center flex-wrap">
+            {/* datetime scheduling — native datetime-local in a
+                postiz-styled wrapper */}
+            <div className="flex items-center gap-[8px]">
+              <div className="text-[13px] font-[500] text-newTextColor mobile:hidden">
+                Schedule
+              </div>
+              <input
+                type="datetime-local"
+                aria-label="Schedule date and time"
+                value={scheduledAtLocal}
+                onChange={(e) => setScheduledAtLocal(e.target.value)}
+                className="min-h-[40px] px-[12px] py-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner text-[14px] text-newTextColor focus:outline-none focus:border-btnPrimary"
+              />
+            </div>
+          </div>
+          <div className="pe-[20px] mobile:pe-0 flex items-center justify-end gap-[8px] flex-wrap">
+            <button
+              disabled={loading || connectionsLoading}
+              onClick={() => publish('now')}
+              className="text-white text-[15px] font-[600] min-w-[140px] disabled:cursor-not-allowed disabled:opacity-80 outline-none gap-[8px] flex justify-center items-center h-[44px] rounded-[8px] bg-[#D82D7E] px-[20px] cursor-pointer"
+            >
+              {loading ? (
+                <div className="animate-spin h-[20px] w-[20px] border-4 border-white border-t-transparent rounded-full" />
+              ) : (
+                'Publish Now'
+              )}
+            </button>
+            <button
+              disabled={loading || connectionsLoading}
+              onClick={() => publish('schedule')}
+              className="text-white relative min-w-[180px] btnSub disabled:cursor-not-allowed disabled:opacity-80 outline-none gap-[8px] flex justify-center items-center h-[44px] rounded-[8px] bg-[#612BD3] ps-[20px] pe-[16px] cursor-pointer"
+            >
+              {loading ? (
+                <div className="absolute left-[50%] top-[50%] -translate-y-[50%] -translate-x-[50%]">
+                  <div className="animate-spin h-[20px] w-[20px] border-4 border-white border-t-transparent rounded-full" />
+                </div>
+              ) : (
+                <div className="text-[15px] font-[600]">
+                  {selected.length === 0
+                    ? 'Check the circles above'
+                    : scheduleLabel}
+                </div>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (variant === 'page') {
+    return content;
+  }
+
+  if (!open) return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[300] flex animate-fadeIn">
+      {/* backdrop (postiz bg-popup) */}
+      <div className="absolute inset-0 bg-popup" onClick={askClose} aria-hidden />
+      <div className="relative flex-1 min-w-0 flex flex-col text-newTextColor overflow-y-auto">
+        {content}
+      </div>
+    </div>,
+    document.body
+  );
+};
+
+export default ComposerModal;
