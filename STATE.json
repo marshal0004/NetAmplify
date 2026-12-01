@@ -1,0 +1,36 @@
+{
+  "current_milestone": "M1",
+  "milestones": {
+    "M0": {
+      "status": "GATE_PASSED",
+      "last_commit": "pending",
+      "gate_evidence_paths": ["baseline: 604/604 tests pass", "ADAPTATIONS.md", "ATTEMPTS.md"],
+      "notes": "Environment bring-up BLOCKED: no docker/postgres/redis in sandbox. Using fallback: static + unit tests. Browser/e2e gates marked BLOCKED with reason."
+    },
+    "M1": { "status": "IN_PROGRESS", "last_commit": null, "gate_evidence_paths": [] },
+    "M2": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] },
+    "M3": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] },
+    "M4": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] },
+    "M5": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] },
+    "M6": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] },
+    "M7": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] },
+    "M8": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] },
+    "M9": { "status": "NOT_STARTED", "last_commit": null, "gate_evidence_paths": [] }
+  },
+  "next_actions": [
+    "M1: Mirror Postiz folder structure into apps/web/src/gitroom/ (frontend + react + helpers + nestjs-libraries)",
+    "M1: Set tsconfig paths for @gitroom/* aliases",
+    "M1: Create postiz-compat NestJS module (auth + integrations/list endpoints)",
+    "M1: Port Postiz layout.component.tsx + one authenticated page",
+    "M1: Typecheck + curl compat endpoints"
+  ],
+  "open_blockers": [
+    { "what": "No docker/postgres/redis in sandbox", "exact_question": "Browser/e2e/VLM gates cannot be verified in this sandbox. User must run locally with docker-compose or local Postgres+Redis. All non-browser work continues." }
+  ],
+  "attempt_counters": {},
+  "reference_commits": {
+    "postiz": "12e34e5",
+    "postflare": "386e41c",
+    "netamplify": "a205ce8"
+  }
+}
