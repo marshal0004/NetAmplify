@@ -26,6 +26,19 @@ apps/web/src/app/{page,login,signup,dashboard}/page.tsx | - | New files (not por
 apps/web/tsconfig.json | - | Added baseUrl:'.' + paths @/* + @netamplify/web/* | Next.js convention; extends tsconfig.base.json
 tsconfig.base.json | 31 | Added @netamplify/web/* path | New workspace package alias
 
+apps/web/src/lib/platforms.ts | - | New file | THE 10 platform registry (user-fixed list); values copied from backend PLATFORM_CONFIG, no other platform may appear
+apps/web/src/lib/theme.tsx | - | Ported from Postiz mode.component.tsx (cookie 'mode', body class swap) | react-use-cookie replaced with plain document.cookie — dependency not installed in apps/web
+apps/web/src/components/layout/mode.component.tsx | - | SVGs + toggle ported verbatim from Postiz mode.component.tsx | cookie/emitter internals moved to ThemeProvider
+apps/web/src/components/layout/menu-item.tsx | - | Ported verbatim from Postiz new-layout/menu-item.tsx | import paths only
+apps/web/src/components/layout/top.menu.tsx | - | Ported structure from Postiz top.menu.tsx | items are NetAmplify routes; Calendar/Analytics/Settings icons copied verbatim, other icons matched in same 1.5-stroke style; postiz-only items (Agent/Automations/Media/Billing/Affiliate) not ported — NetAmplify has no such features
+apps/web/src/components/layout/logo.tsx | - | Ported structure from Postiz new-layout/logo.tsx | text mark instead of postiz logo.svg — no NetAmplify brand asset exists
+apps/web/src/components/layout/title.tsx | - | Ported pattern from Postiz layout/title.tsx | title map is NetAmplify routes, no i18n service
+apps/web/src/components/layout/shell.tsx | - | Ported from Postiz new-layout/layout.component.tsx | removed CopilotKit/Mantine/billing/sentry/streak/notifications/language/chrome-extension/impersonate/org-selector/announcement/tooltips — NetAmplify has none of these; added logout button + user email
+apps/web/src/app/(app)/layout.tsx | - | New route group guard (cookie check → /login) | App Router equivalent of Vite app's RequireAuth
+apps/web/src/app/layout.tsx | 12-27 | Reads `mode` cookie server-side to set initial body class | prevents theme flash; Postiz default dark kept
+apps/web/src/app/(app)/dashboard/page.tsx | - | Placeholder panel inside shell | M3 replaces with ported Postiz calendar dashboard
+apps/web/src/lib/api.ts | - | Extended with connections/postcards/publish/platforms/media/tags endpoint types copied from apps/frontend/src/lib/api.ts | same API contract, typed (zod checks dropped — apps/web has zod but page code validates via TS types)
+
 ## M2 — Logos and Select
 apps/web/public/icons/platforms/ | - | Copied 36 PNGs + 3 YouTube SVGs verbatim from Postiz public/icons/platforms/ | Logo assets for PlatformIcon component
 apps/frontend/public/icons/platforms/ | - | Same 36 PNGs + 3 SVGs copied to Vite frontend | Connections page logos (Issue 3 fix)

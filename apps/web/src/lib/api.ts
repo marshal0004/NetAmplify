@@ -3,10 +3,9 @@
 // Thin fetch wrapper that talks to the existing NestJS backend (port 3000).
 // Adds the JWT Bearer header when a token is supplied.
 //
-// Adaptation from Postiz: Postiz uses a custom `load` fetcher + SWR. This is
-// the equivalent for Next.js App Router — usable from both Server Components
-// (pass token read from cookies()) and Client Components (pass token from
-// the auth context).
+// Endpoint shapes mirror apps/frontend/src/lib/api.ts (the Vite app) —
+// same paths, same response schemas (zod-checked there, typed here).
+// The User type gains an optional `role` for the M8 admin gating.
 
 const BACKEND_URL =
   process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3000';
@@ -55,26 +54,283 @@ export async function apiFetch<T = unknown>(
   return resp.json() as Promise<T>;
 }
 
-// Typed API helpers matching the NestJS backend endpoints.
-export const api = {
-  auth: {
-    signup: (email: string, password: string, name: string) =>
-      apiFetch<{ user: User; accessToken: string; expiresAt: string }>(
-        '/api/auth/signup',
-        { method: 'POST', body: JSON.stringify({ email, password, name }) },
-      ),
-    login: (email: string, password: string) =>
-      apiFetch<{ user: User; accessToken: string; expiresAt: string }>(
-        '/api/auth/login',
-        { method: 'POST', body: JSON.stringify({ email, password }) },
-      ),
-    me: (token: string) =>
-      apiFetch<User>('/api/auth/me', {}, token),
-  },
-};
-
 export interface User {
   id: string;
   email: string;
   name: string;
+  /** 'ADMIN' when the account is an admin; missing/null = normal user (M8). */
+  role?: string | null;
 }
+
+export interface Connection {
+  id: string;
+  platform: string;
+  type: string;
+  platformUsername: string | null;
+  platformAccountId: string;
+  status: string;
+  scopes: string[];
+  lastUsedAt: string | null;
+  lastValidatedAt: string | null;
+  configured: boolean;
+  tier: string;
+  connectedAt: string;
+}
+
+export interface PostCard {
+  id: string;
+  title: string;
+  summary: string;
+  description: string;
+  techStack: string[];
+  repoUrl: string | null;
+  liveUrl: string | null;
+  imageUrl: string | null;
+  mediaUrls?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PostCardList {
+  items: PostCard[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface Preview {
+  platform: string;
+  formatted: {
+    title?: string;
+    body?: string;
+    url?: string;
+    hashtags?: string[];
+    charCount: number;
+    limit: number;
+  };
+}
+
+export interface PostTarget {
+  id: string;
+  platform: string;
+  status: 'QUEUED' | 'PUBLISHING' | 'SUCCESS' | 'FAILED' | 'SKIPPED';
+  error?: string | null;
+  platformPostUrl?: string | null;
+  attempts?: number;
+  publishedAt?: string | null;
+}
+
+export interface Post {
+  post: {
+    id: string;
+    createdAt: string;
+    targets: PostTarget[];
+  };
+}
+
+export interface PostList {
+  items: Post[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface PlatformConfig {
+  platform: string;
+  name: string;
+  charLimit: number;
+  rateLimitPerMinute: number | null;
+  markdownSupported: boolean;
+  imageSupported: boolean;
+  maxImages: number;
+}
+
+export interface MediaItem {
+  filename: string;
+  url: string;
+  mimeType: string;
+  size: number;
+  isVideo: boolean;
+  uploadedAt: string;
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: string;
+  createdAt: string;
+  postCardIds?: string[];
+}
+
+/** Platform id → dashed URL path (TWITTER_COOKIE → twitter-cookie). */
+function platformPath(platform: string) {
+  return platform.toLowerCase().replace(/_/g, '-');
+}
+
+// Typed API helpers matching the NestJS backend endpoints.
+export const api = {
+  auth: {
+    signup: (email: string, password: string, name: string) =>
+      apiFetch<{ user: User; accessToken: string; expiresAt: number }>(
+        '/api/auth/signup',
+        { method: 'POST', body: JSON.stringify({ email, password, name }) },
+      ),
+    login: (email: string, password: string) =>
+      apiFetch<{ user: User; accessToken: string; expiresAt: number }>(
+        '/api/auth/login',
+        { method: 'POST', body: JSON.stringify({ email, password }) },
+      ),
+    me: (token: string) => apiFetch<User>('/api/auth/me', {}, token),
+    logout: (token: string) =>
+      apiFetch<void>('/api/auth/logout', { method: 'POST' }, token),
+  },
+  connections: {
+    list: (token: string) =>
+      apiFetch<Connection[]>('/api/connections', {}, token),
+    connect: (
+      token: string,
+      platform: string,
+      data: Record<string, string>,
+    ) =>
+      apiFetch<{ id: string; username: string }>(
+        `/api/connections/${platformPath(platform)}`,
+        { method: 'POST', body: JSON.stringify(data) },
+        token,
+      ),
+    disconnect: (token: string, platform: string) =>
+      apiFetch<void>(
+        `/api/connections/${platformPath(platform)}`,
+        { method: 'DELETE' },
+        token,
+      ),
+    /** OAuth start — returns the platform authorize URL (full-page redirect). */
+    oauthStart: (platform: string) =>
+      `${BACKEND_URL}/api/oauth/${platform.toLowerCase()}/start`,
+  },
+  postcards: {
+    list: (token: string, page = 1, pageSize = 12) =>
+      apiFetch<PostCardList>(
+        `/api/postcards?page=${page}&pageSize=${pageSize}`,
+        {},
+        token,
+      ),
+    get: (token: string, id: string) =>
+      apiFetch<PostCard>(`/api/postcards/${id}`, {}, token),
+    create: (
+      token: string,
+      data: {
+        title: string;
+        summary: string;
+        description: string;
+        techStack: string[];
+        repoUrl?: string;
+        liveUrl?: string;
+        imageUrl?: string;
+      },
+    ) =>
+      apiFetch<PostCard>('/api/postcards', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }, token),
+    update: (
+      token: string,
+      id: string,
+      data: Partial<{
+        title: string;
+        summary: string;
+        description: string;
+        techStack: string[];
+        repoUrl: string | null;
+        liveUrl: string | null;
+        imageUrl: string | null;
+      }>,
+    ) =>
+      apiFetch<PostCard>(`/api/postcards/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }, token),
+    remove: (token: string, id: string) =>
+      apiFetch<void>(`/api/postcards/${id}`, { method: 'DELETE' }, token),
+    preview: (token: string, id: string, platform: string) =>
+      apiFetch<Preview>(
+        `/api/postcards/${id}/preview?platform=${encodeURIComponent(platform)}`,
+        {},
+        token,
+      ),
+  },
+  publish: {
+    publish: (
+      token: string,
+      postCardId: string,
+      platforms: Array<{ platform: string; options?: Record<string, unknown> }>,
+      requestId?: string,
+      scheduledAt?: string,
+    ) =>
+      apiFetch<Post>(`/api/postcards/${postCardId}/publish`, {
+        method: 'POST',
+        body: JSON.stringify({
+          platforms,
+          ...(requestId ? { requestId } : {}),
+          ...(scheduledAt ? { scheduledAt } : {}),
+        }),
+      }, token),
+    list: (
+      token: string,
+      page = 1,
+      pageSize = 20,
+      filters?: { platform?: string; status?: string },
+    ) => {
+      const params = new URLSearchParams({
+        page: String(page),
+        pageSize: String(pageSize),
+      });
+      if (filters?.platform) params.set('platform', filters.platform);
+      if (filters?.status) params.set('status', filters.status);
+      return apiFetch<PostList>(`/api/posts?${params}`, {}, token);
+    },
+    get: (token: string, id: string) =>
+      apiFetch<Post>(`/api/posts/${id}`, {}, token),
+    retry: (token: string, postId: string, targetId: string) =>
+      apiFetch<{ id: string; status: string }>(
+        `/api/posts/${postId}/targets/${targetId}/retry`,
+        { method: 'POST' },
+        token,
+      ),
+  },
+  platforms: {
+    list: (token: string) =>
+      apiFetch<PlatformConfig[]>('/api/platforms', {}, token),
+  },
+  media: {
+    list: (token: string) =>
+      apiFetch<MediaItem[]>('/api/media', {}, token),
+    remove: (token: string, filename: string) =>
+      apiFetch<void>(`/api/media/${encodeURIComponent(filename)}`, {
+        method: 'DELETE',
+      }, token),
+  },
+  tags: {
+    list: (token: string) => apiFetch<Tag[]>('/api/tags', {}, token),
+    create: (token: string, name: string, color: string) =>
+      apiFetch<Tag>('/api/tags', {
+        method: 'POST',
+        body: JSON.stringify({ name, color }),
+      }, token),
+    update: (token: string, id: string, name: string, color: string) =>
+      apiFetch<Tag>(`/api/tags/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name, color }),
+      }, token),
+    remove: (token: string, id: string) =>
+      apiFetch<void>(`/api/tags/${id}`, { method: 'DELETE' }, token),
+    attach: (token: string, postCardId: string, tagId: string) =>
+      apiFetch<{ ok: true }>(`/api/postcards/${postCardId}/tags`, {
+        method: 'POST',
+        body: JSON.stringify({ tagId }),
+      }, token),
+    detach: (token: string, postCardId: string, tagId: string) =>
+      apiFetch<{ ok: true }>(`/api/postcards/${postCardId}/tags/${tagId}`, {
+        method: 'DELETE',
+      }, token),
+  },
+};
