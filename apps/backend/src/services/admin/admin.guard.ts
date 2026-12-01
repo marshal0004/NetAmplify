@@ -13,7 +13,11 @@ import { ServiceError } from '@netamplify/nestjs-libraries/services/error.mapper
 
 @Injectable()
 export class AdminGuard extends JwtAuthGuard {
-  private readonly _logger = new Logger('AdminGuard');
+  // Named _adminLogger (NOT _logger) — the base JwtAuthGuard already
+  // declares its own private _logger; redeclaring it in the subclass is a
+  // TS2415 compile error. Renaming keeps this file purely additive and
+  // the base guard untouched.
+  private readonly _adminLogger = new Logger('AdminGuard');
 
   handleRequest<TUser = unknown>(
     err: unknown,
@@ -31,7 +35,7 @@ export class AdminGuard extends JwtAuthGuard {
       const req = context.switchToHttp().getRequest();
       const method = req?.method || '?';
       const url = req?.url || '?';
-      this._logger.warn(`${method} ${url} → 403 (role=${role ?? 'none'})`);
+      this._adminLogger.warn(`${method} ${url} → 403 (role=${role ?? 'none'})`);
       throw new ServiceError('FORBIDDEN', 'Admin access required');
     }
     return authenticated;

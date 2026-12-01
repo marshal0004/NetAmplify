@@ -184,3 +184,22 @@ apps/backend/src/services/publish/publish.controller.ts + publish.service.ts | -
 apps/backend/src/services/tags/tags.controller.ts + tags.service.ts + tags.module.ts | - | New: GET/POST/PATCH/DELETE /api/tags + POST /api/postcards/:id/tags {tagId} + DELETE /api/postcards/:id/tags/:tagId | M6 tags panel CRUD; JwtAuthGuard + userId scoping + Zod validation, attach idempotent, 404 on non-owned card/tag
 apps/backend/src/services/admin/admin.guard.ts + admin.service.ts + admin.controller.ts + admin.module.ts | - | New: GET /api/admin/users behind AdminGuard (extends JwtAuthGuard; role !== 'ADMIN' → 403 FORBIDDEN) | M8 admin panel user table
 apps/backend/src/api/api.module.ts | - | + TagsModule + AdminModule in imports/exports | register the additive modules
+
+## Live verification fixes (2026-12-01, end-of-series hardening)
+
+The full backend was booted on real Postgres 19 + Redis 7.2 and every endpoint
+curl-exercised before pushing. This caught real defects the earlier
+"tests pass" checks had missed — each fix below is verified by a re-run:
+
+apps/backend/src/services/admin/admin.guard.ts | origin M8 commit | renamed `_logger` → `_adminLogger` | TS2415: subclass redeclared the base JwtAuthGuard's private `_logger` — the backend did NOT compile (nest --watch reported 2 errors; app never booted). Rename keeps the file purely additive.
+apps/backend/src/services/auth/auth.service.test.ts | origin suite | + `role: 'USER'` in the createWithProfile fixture | TS2741 after User.role was added — second compile error from the same root cause.
+libraries/nestjs-libraries/src/database/prisma/posts/posts.repository.ts + apps/backend/src/services/publish/publish.service.ts | origin M3 commit | createWithTargets gained optional `scheduledAt` param; publish() passes it | REAL BUG: scheduled publishes delayed the BullMQ job but stored Post.scheduledAt = NULL — the M3 calendar (which places posts by scheduledAt) had no slot for scheduled posts. Verified fixed: DB + API response both carry the date now.
+libraries/nestjs-libraries/src/services/error.mapper.ts + error.mapper.test.ts | origin (pre-existing) | INVALID_CREDENTIALS now honors the caller's message (fallback unchanged) | REAL BUG: platform connection validation deliberately threw the real platform error, but the mapper hardcoded "Invalid email or password" — a Dev.to key error replied with a login message. Login's no-enumeration guarantee is untouched (auth.service throws the generic message itself; verified live).
+libraries/nestjs-libraries/src/platforms/instagram/instagram.adapter.test.ts | origin (pre-existing, stale since the 648b08e S3 fix) | 3 localhost-rewrite tests rewritten to the CURRENT contract (absolute localhost/127.0.0.1 URLs are REJECTED; only relative /uploads URLs resolve against PUBLIC_APP_URL, query preserved) | these 3 tests failed on origin/main itself — the S3 fix changed the behavior intentionally but never updated the tests; the old "604/604" baseline claim was false.
+pnpm-lock.yaml | - | regenerated via `pnpm install --no-frozen-lockfile` | the M1-M9 commits added apps/web deps (tiptap, chart.js, react-dnd, twitter-text …) without updating the lockfile — a fresh clone's `pnpm install --frozen-lockfile` would fail.
+.env.example | - | + TOKEN_ENCRYPTION_KEY entry (required at boot by TokenVault; was documented only in SETUP.md) | fresh users copying .env.example hit a VaultKeyMissingError crash at boot.
+
+Suite after the fixes: 605/605 passing (604 baseline + 1 new fallback case).
+Every fix re-verified live: scheduledAt persisted in Postgres, devto connect
+returns "Dev.to API key is invalid — regenerate from dev.to/settings/extensions",
+login still returns the generic no-enumeration message.

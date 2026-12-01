@@ -109,7 +109,15 @@ export function errorMapper(error: unknown): HttpException {
           body('An account with this email already exists')
         );
       case 'INVALID_CREDENTIALS':
-        return new UnauthorizedException(body('Invalid email or password'));
+        // Honor the caller's message when present: login throws this with
+        // the generic 'Invalid email or password' (no enumeration), while
+        // platform connection validation throws it with the platform's REAL
+        // error (e.g. "DEV.to rejected the API key" — FR-005/006/007/008).
+        // Before this fix the mapper hardcoded the login message and the
+        // platform context was silently discarded.
+        return new UnauthorizedException(
+          body(error.message || 'Invalid email or password')
+        );
       case 'INVALID_TOKEN':
         return new BadRequestException(body(error.message));
       case 'TOKEN_EXPIRED':

@@ -695,60 +695,45 @@ describe('InstagramAdapter', () => {
     });
   });
 
-  describe('publish() — image URL rewriting (localhost → PUBLIC_APP_URL)', () => {
-    it('rewrites localhost URL to PUBLIC_APP_URL at publish time', async () => {
-      process.env.PUBLIC_APP_URL = 'https://test-tunnel.ngrok-free.app';
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(mockResponse(200, { id: 'container-1' }))
-        .mockResolvedValueOnce(mockResponse(200, { id: 'post-1' }));
+  describe('publish() — media URL policy (localhost rejection + PUBLIC_APP_URL resolution)', () => {
+    it('REJECTS absolute localhost URLs (Meta cannot fetch them) even when PUBLIC_APP_URL is set', async () => {
+      process.env.PUBLIC_APP_URL = 'https://test-tunnel.example.com';
+      const fetchMock = vi.fn();
       vi.stubGlobal('fetch', fetchMock);
 
-      await adapter.publish(
-        { accessToken: 'IGQVJ-token', igUserId: '17841405822304914' },
-        {
-          title: 't',
-          body: 'b',
-          // Simulates a PostCard created BEFORE PUBLIC_APP_URL was set
-          options: { imageUrl: 'http://localhost:3000/uploads/abc-123.jpg' },
-        },
-      );
-
-      const createBody = new URLSearchParams(
-        fetchMock.mock.calls[0][1].body as string,
-      );
-      const imageUrlSent = createBody.get('image_url');
-      // The URL sent to Instagram MUST be the ngrok HTTPS URL, not localhost
-      expect(imageUrlSent).toBe(
-        'https://test-tunnel.ngrok-free.app/uploads/abc-123.jpg',
-      );
-      expect(imageUrlSent).not.toContain('localhost');
+      // Behavior since the S3 fix (648b08e): absolute http://localhost URLs are
+      // never rewritten — only RELATIVE /uploads URLs resolve against
+      // PUBLIC_APP_URL. These tests previously asserted the old rewrite
+      // behavior and had gone stale.
+      await expect(
+        adapter.publish(
+          { accessToken: 'IGQVJ-token', igUserId: '17841405822304914' },
+          {
+            title: 't',
+            body: 'b',
+            options: { imageUrl: 'http://localhost:3000/uploads/abc-123.jpg' },
+          },
+        ),
+      ).rejects.toThrow(/not publicly reachable/);
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('rewrites 127.0.0.1 URL to PUBLIC_APP_URL at publish time', async () => {
-      process.env.PUBLIC_APP_URL = 'https://test-tunnel.ngrok-free.app';
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(mockResponse(200, { id: 'container-1' }))
-        .mockResolvedValueOnce(mockResponse(200, { id: 'post-1' }));
+    it('REJECTS absolute 127.0.0.1 URLs the same way', async () => {
+      process.env.PUBLIC_APP_URL = 'https://test-tunnel.example.com';
+      const fetchMock = vi.fn();
       vi.stubGlobal('fetch', fetchMock);
 
-      await adapter.publish(
-        { accessToken: 'IGQVJ-token', igUserId: '17841405822304914' },
-        {
-          title: 't',
-          body: 'b',
-          options: { imageUrl: 'http://127.0.0.1:3000/uploads/xyz.jpg' },
-        },
-      );
-
-      const createBody = new URLSearchParams(
-        fetchMock.mock.calls[0][1].body as string,
-      );
-      const imageUrlSent = createBody.get('image_url');
-      expect(imageUrlSent).toBe(
-        'https://test-tunnel.ngrok-free.app/uploads/xyz.jpg',
-      );
+      await expect(
+        adapter.publish(
+          { accessToken: 'IGQVJ-token', igUserId: '17841405822304914' },
+          {
+            title: 't',
+            body: 'b',
+            options: { imageUrl: 'http://127.0.0.1:3000/uploads/xyz.jpg' },
+          },
+        ),
+      ).rejects.toThrow(/not publicly reachable/);
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('does NOT rewrite non-localhost URLs (passes through unchanged)', async () => {
@@ -791,8 +776,8 @@ describe('InstagramAdapter', () => {
       ).rejects.toThrow(/PUBLIC_APP_URL/);
     });
 
-    it('preserves query string when rewriting localhost URL', async () => {
-      process.env.PUBLIC_APP_URL = 'https://test-tunnel.ngrok-free.app';
+    it('preserves query string when resolving a RELATIVE /uploads URL against PUBLIC_APP_URL', async () => {
+      process.env.PUBLIC_APP_URL = 'https://test-tunnel.example.com';
       const fetchMock = vi
         .fn()
         .mockResolvedValueOnce(mockResponse(200, { id: 'container-1' }))
@@ -804,7 +789,7 @@ describe('InstagramAdapter', () => {
         {
           title: 't',
           body: 'b',
-          options: { imageUrl: 'http://localhost:3000/uploads/img.jpg?v=2&size=large' },
+          options: { imageUrl: '/uploads/img.jpg?v=2&size=large' },
         },
       );
 
@@ -813,7 +798,7 @@ describe('InstagramAdapter', () => {
       );
       const imageUrlSent = createBody.get('image_url');
       expect(imageUrlSent).toBe(
-        'https://test-tunnel.ngrok-free.app/uploads/img.jpg?v=2&size=large',
+        'https://test-tunnel.example.com/uploads/img.jpg?v=2&size=large',
       );
     });
   });

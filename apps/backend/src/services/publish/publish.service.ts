@@ -170,11 +170,16 @@ export class PublishService {
       ...skippedTargets.map((t) => ({ platform: t.platform, connectionId: null, options: { skipReason: t.reason } })),
     ];
 
+    // Scheduled time (Date form) — persisted on the Post row so the M3
+    // calendar can place it, AND used for the BullMQ delay below.
+    const scheduledAtDate = input.scheduledAt ? new Date(input.scheduledAt) : undefined;
+
     const { post, targets } = await this._posts.createWithTargets(
       userId,
       postCardId,
       input.requestId,
       allTargets,
+      scheduledAtDate,
     );
 
     // Mark skipped targets immediately (they don't go through the queue)
@@ -195,10 +200,7 @@ export class PublishService {
     // BullMQ holds delayed jobs in the queue until the delay expires, then
     // processes them normally — no schema change needed, no cron job, no
     // extra infrastructure.
-    const scheduledAt = input.scheduledAt
-      ? new Date(input.scheduledAt).getTime()
-      : undefined;
-    const delayMs = scheduledAt ? Math.max(0, scheduledAt - Date.now()) : undefined;
+    const delayMs = scheduledAtDate ? Math.max(0, scheduledAtDate.getTime() - Date.now()) : undefined;
 
     for (const target of targets) {
       const skipped = skippedTargets.find((s) => s.platform === target.platform);

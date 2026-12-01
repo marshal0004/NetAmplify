@@ -33,6 +33,7 @@ export class PostRepository {
     postCardId: string,
     requestId: string | undefined,
     targets: Array<{ platform: Platform; connectionId: string | null; options?: Record<string, unknown> }>,
+    scheduledAt?: Date,
   ): Promise<{ post: Post; targets: PostTarget[] }> {
     return this._prisma.$transaction(async (tx) => {
       const post = await tx.post.create({
@@ -40,6 +41,12 @@ export class PostRepository {
           userId,
           postCardId,
           ...(requestId ? { requestId } : {}),
+          // Persist the scheduled time on the Post row itself, not just on
+          // the delayed BullMQ job — the M3 calendar places posts by
+          // Post.scheduledAt, so a scheduled publish without this column
+          // would leave the post without a calendar slot. (Bug found during
+          // live endpoint verification: scheduled publishes stored NULL.)
+          ...(scheduledAt ? { scheduledAt } : {}),
           targets: {
             create: targets.map((t) => ({
               platform: t.platform,

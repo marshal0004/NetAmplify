@@ -50,6 +50,7 @@ function makeMockUsersService(): MockUsers {
         email: data.email,
         passwordHash: data.passwordHash,
         name: data.name,
+        role: 'USER', // M8: role is required on User since the Role enum was added
         createdAt: now,
         updatedAt: now,
       };

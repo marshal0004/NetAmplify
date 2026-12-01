@@ -75,8 +75,22 @@ describe('errorMapper', () => {
     expect(body.error.message).toContain('already exists');
   });
 
-  it('maps INVALID_CREDENTIALS → 401 (no email enumeration)', () => {
+  it('maps INVALID_CREDENTIALS → 401, honoring the caller message (no email enumeration at LOGIN)', () => {
+    // The mapper now surfaces the thrower's message when present:
+    //   - auth.service login throws ServiceError('INVALID_CREDENTIALS',
+    //     'Invalid email or password') itself — so login still returns the
+    //     generic no-enumeration message (verified by auth.service tests).
+    //   - platform connection validation throws the REAL platform error
+    //     (e.g. "Dev.to API key is invalid") — previously this context was
+    //     silently discarded by the hardcoded message (fixed 2026-12).
     const http = errorMapper(new ServiceError('INVALID_CREDENTIALS', 'wrong pw'));
+    expect(http).toBeInstanceOf(UnauthorizedException);
+    const body = (http.getResponse() as { error: { message: string } });
+    expect(body.error.message).toBe('wrong pw');
+  });
+
+  it('maps INVALID_CREDENTIALS → 401 with the generic fallback when no message given', () => {
+    const http = errorMapper(new ServiceError('INVALID_CREDENTIALS', ''));
     expect(http).toBeInstanceOf(UnauthorizedException);
     const body = (http.getResponse() as { error: { message: string } });
     expect(body.error.message).toBe('Invalid email or password');
