@@ -8,11 +8,14 @@ import { Injectable, Inject } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import type { Post, PostTarget, Prisma, Platform } from '@prisma/client';
 
-/** The additive PostCard projection posts expose (M3 calendar title binding). */
+/** The additive PostCard projection posts expose (M3 calendar title binding;
+ * M4 drawer adds description + techStack for the post details panel). */
 export interface PostCardView {
   id: string;
   title: string;
   summary: string;
+  description: string;
+  techStack: string[];
 }
 
 @Injectable()
@@ -68,9 +71,9 @@ export class PostRepository {
   async findById(userId: string, id: string): Promise<(Post & { targets: PostTarget[]; postCard?: PostCardView }) | null> {
     return this._prisma.post.findFirst({
       where: { id, userId },
-      // postCard select is additive (M3 calendar): the web calendar binds
-      // PostCard titles to posts, so the list/get views expose id/title/summary.
-      include: { targets: true, postCard: { select: { id: true, title: true, summary: true } } },
+      // postCard select is additive (M3 calendar: id/title/summary; M4 drawer
+      // adds description/techStack for the History post details panel).
+      include: { targets: true, postCard: { select: { id: true, title: true, summary: true, description: true, techStack: true } } },
     });
   }
 
@@ -91,8 +94,9 @@ export class PostRepository {
     const [items, total] = await Promise.all([
       this._prisma.post.findMany({
         where,
-        // postCard select is additive (M3 calendar) — see findById.
-        include: { targets: true, postCard: { select: { id: true, title: true, summary: true } } },
+        // postCard select is additive (M3 calendar: id/title/summary; M4
+        // drawer adds description/techStack) — see findById.
+        include: { targets: true, postCard: { select: { id: true, title: true, summary: true, description: true, techStack: true } } },
         orderBy: { createdAt: 'desc' },
         skip,
         take: pageSize,

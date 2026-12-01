@@ -38,6 +38,8 @@ export interface SelectProps {
   disabled?: boolean;
   /** rendered at the bottom of the list (e.g. "create new…" action) */
   footer?: ReactNode;
+  /** accessible name for the trigger button (M4 History filter) */
+  'aria-label'?: string;
 }
 
 export const Select: FC<SelectProps> = ({
@@ -48,6 +50,7 @@ export const Select: FC<SelectProps> = ({
   className,
   disabled,
   footer,
+  'aria-label': ariaLabel,
 }) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -83,6 +86,7 @@ export const Select: FC<SelectProps> = ({
         type="button"
         aria-expanded={open}
         aria-haspopup="listbox"
+        aria-label={ariaLabel}
         disabled={disabled}
         onClick={() => setOpen(!open)}
         className="w-full flex items-center gap-[10px] min-h-[40px] px-[12px] py-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner text-start hover:border-newTextColor/60 disabled:cursor-not-allowed"

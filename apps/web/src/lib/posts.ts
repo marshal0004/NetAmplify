@@ -1,4 +1,5 @@
-// NetAmplify Web — posts view-model helpers (M3 calendar/dashboard/PostRow).
+// NetAmplify Web — posts view-model helpers (M3 calendar/dashboard/PostRow;
+// M4 History adds postFilterState + loadAllPostsChecked).
 //
 // The backend Post model has no title of its own; the calendar binds PostCard
 // titles via the additive postCardId/postCard linkage on GET /api/posts. The
@@ -47,6 +48,63 @@ export function postTitle(post: CalendarPost): string {
 /** A queued post still waiting for its time. */
 export function isUpcoming(post: CalendarPost): boolean {
   return postState(post) === 'QUEUED' && postDate(post).isAfter(dayjs());
+}
+
+/**
+ * History filter state (M4): the postflare filter chips mapped onto the
+ * NetAmplify post model. Scheduled/Published/Failed reuse postState; a post
+ * whose every target is SKIPPED (quota) is 'CANCELLED' — cancelling in
+ * NetAmplify deletes the post (DELETE /api/posts/:id), so only the
+ * all-SKIPPED shape remains to filter on.
+ */
+export type PostFilterState = PostViewState | 'CANCELLED';
+
+export function postFilterState(post: CalendarPost): PostFilterState {
+  if (
+    post.targets.length > 0 &&
+    post.targets.every((t) => t.status === 'SKIPPED')
+  ) {
+    return 'CANCELLED';
+  }
+  return postState(post);
+}
+
+/** Result of loadAllPostsChecked (M4 History page). */
+export interface AllPostsResult {
+  posts: CalendarPost[];
+  /** The server-reported total across all pages. */
+  total: number;
+  /**
+   * true when some page answered `total > 0` with zero items — the exact
+   * "total=29, items=[]" shape the Vite History page hit. The History view
+   * renders an explicit inline warning for it instead of a silent empty list.
+   */
+  totalWithoutItems: boolean;
+}
+
+/**
+ * Load the user's posts across every page (the M4 History variant of
+ * loadAllPosts): same page loop, but reports `total`, and the
+ * total>0-with-empty-page bug shape via totalWithoutItems so the view can
+ * warn instead of showing a fake "no posts yet".
+ */
+export async function loadAllPostsChecked(
+  token: string,
+  maxPages = 20,
+): Promise<AllPostsResult> {
+  const items: CalendarPost[] = [];
+  let total = Number.POSITIVE_INFINITY;
+  let totalWithoutItems = false;
+  for (let page = 1; page <= maxPages && items.length < total; page += 1) {
+    const res = await api.publish.list(token, page, 50);
+    items.push(...res.items.map((p) => p.post));
+    total = res.total;
+    if (res.items.length === 0) {
+      if (res.total > 0) totalWithoutItems = true;
+      break;
+    }
+  }
+  return { posts: items, total, totalWithoutItems };
 }
 
 /**

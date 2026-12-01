@@ -120,11 +120,16 @@ export interface PostTarget {
   publishedAt?: string | null;
 }
 
-/** The PostCard projection the posts endpoints include when available (M3). */
+/**
+ * The PostCard projection the posts endpoints include when available
+ * (M3: id/title/summary; M4 adds description/techStack for the drawer).
+ */
 export interface PostCardRef {
   id: string;
   title: string;
   summary: string;
+  description: string;
+  techStack: string[];
 }
 
 export interface Post {

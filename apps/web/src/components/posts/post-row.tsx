@@ -1,6 +1,6 @@
 'use client';
 
-// NetAmplify Web — PostRow (M3).
+// NetAmplify Web — PostRow (M3, extended in M4).
 //
 // Ported from postflare src/components/posts/PostRow.tsx — the compact
 // clickable row: leading avatar, excerpt, meta line, trailing slot. Adapted
@@ -13,6 +13,9 @@
 //   account name → the target platform names
 //   usePostDrawer().openPost → open the first live platformPostUrl
 //   cn → clsx
+// M4: optional `onOpen` prop — when provided, the click opens the caller's
+// drawer (the real PostDrawer port) instead of the live URL; the M3
+// default (open platformPostUrl) is kept for call sites without a drawer.
 
 import type { ReactNode } from 'react';
 import clsx from 'clsx';
@@ -37,11 +40,14 @@ export function PostRow({
   meta,
   trailing,
   className,
+  onOpen,
 }: {
   post: CalendarPost;
   meta?: ReactNode;
   trailing?: ReactNode;
   className?: string;
+  /** M4: open the PostDrawer instead of the live platformPostUrl. */
+  onOpen?: (post: CalendarPost) => void;
 }) {
   const state = postState(post);
   const title = postTitle(post);
@@ -49,7 +55,9 @@ export function PostRow({
   const liveUrl = targets.find((t) => t.platformPostUrl)?.platformPostUrl;
 
   const openPost = () => {
-    if (liveUrl) {
+    if (onOpen) {
+      onOpen(post);
+    } else if (liveUrl) {
       window.open(liveUrl, '_blank');
     }
   };
@@ -81,10 +89,11 @@ export function PostRow({
       <button
         type="button"
         onClick={openPost}
-        title={liveUrl ? 'Open post' : 'This post has no live link yet'}
+        aria-label={onOpen ? `Open post details: ${title || 'untitled post'}` : liveUrl ? 'Open post' : 'This post has no live link yet'}
+        title={onOpen ? 'Open post details' : liveUrl ? 'Open post' : 'This post has no live link yet'}
         className={clsx(
           'min-w-0 flex-1 text-start focus:outline-none',
-          liveUrl && 'cursor-pointer',
+          (onOpen || liveUrl) && 'cursor-pointer',
         )}
       >
         <p className="truncate text-[14px] font-[500] text-newTextColor group-hover:text-btnPrimary">

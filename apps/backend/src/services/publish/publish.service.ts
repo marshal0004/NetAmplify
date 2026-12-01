@@ -33,9 +33,10 @@ export interface PublishResultView {
     // additive M3 calendar fields — postCard linkage + scheduling time:
     // the web calendar binds PostCard titles and places posts by scheduledAt
     // (null when the post was published immediately; createdAt is the fallback).
+    // M4 adds description/techStack to the projection for the History drawer.
     postCardId: string;
     scheduledAt: string | null;
-    postCard?: Pick<PostCardView, 'id' | 'title' | 'summary'> | null;
+    postCard?: PostCardView | null;
     targets: Array<{
       id: string;
       platform: Platform;
