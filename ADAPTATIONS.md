@@ -167,7 +167,8 @@ apps/web/src/app/(app)/admin/page.tsx | new | thin route wrapper around AdminVie
 
 
 ## M9 — Cleanup
-(pending)
+README_RUN.md | - | New file | run guide: what landed, the 10-platform rule, local run steps, verified-vs-not, rollback map
+(every milestone section above lists its per-file adaptations)
 
 ## M3/M6/M8 backend (additive endpoints)
 
