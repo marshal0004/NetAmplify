@@ -8,6 +8,13 @@ import { Injectable, Inject } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import type { Post, PostTarget, Prisma, Platform } from '@prisma/client';
 
+/** The additive PostCard projection posts expose (M3 calendar title binding). */
+export interface PostCardView {
+  id: string;
+  title: string;
+  summary: string;
+}
+
 @Injectable()
 export class PostRepository {
   constructor(@Inject(PrismaService) private readonly _prisma: PrismaService) {}
@@ -58,10 +65,12 @@ export class PostRepository {
     });
   }
 
-  async findById(userId: string, id: string): Promise<(Post & { targets: PostTarget[] }) | null> {
+  async findById(userId: string, id: string): Promise<(Post & { targets: PostTarget[]; postCard?: PostCardView }) | null> {
     return this._prisma.post.findFirst({
       where: { id, userId },
-      include: { targets: true },
+      // postCard select is additive (M3 calendar): the web calendar binds
+      // PostCard titles to posts, so the list/get views expose id/title/summary.
+      include: { targets: true, postCard: { select: { id: true, title: true, summary: true } } },
     });
   }
 
@@ -70,7 +79,7 @@ export class PostRepository {
     page: number = 1,
     pageSize: number = 20,
     filters: { platform?: Platform; status?: string } = {},
-  ): Promise<{ items: Array<Post & { targets: PostTarget[] }>; total: number; page: number; pageSize: number }> {
+  ): Promise<{ items: Array<Post & { targets: PostTarget[]; postCard?: PostCardView }>; total: number; page: number; pageSize: number }> {
     const skip = (page - 1) * pageSize;
     const where: Prisma.PostWhereInput = { userId };
     if (filters.platform) {
@@ -82,7 +91,8 @@ export class PostRepository {
     const [items, total] = await Promise.all([
       this._prisma.post.findMany({
         where,
-        include: { targets: true },
+        // postCard select is additive (M3 calendar) — see findById.
+        include: { targets: true, postCard: { select: { id: true, title: true, summary: true } } },
         orderBy: { createdAt: 'desc' },
         skip,
         take: pageSize,

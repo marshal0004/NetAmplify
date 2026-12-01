@@ -10,7 +10,7 @@
 // Idempotency: if requestId matches existing Post, return it without re-publishing.
 
 import { Injectable, Inject } from '@nestjs/common';
-import { PostRepository, PostTargetRepository } from '@netamplify/nestjs-libraries/database/prisma/posts/posts.repository';
+import { PostRepository, PostTargetRepository, type PostCardView } from '@netamplify/nestjs-libraries/database/prisma/posts/posts.repository';
 import { PostCardRepository } from '@netamplify/nestjs-libraries/database/prisma/postcards/postcards.repository';
 import { ConnectionRepository } from '@netamplify/nestjs-libraries/database/prisma/connections/connections.repository';
 import { QuotaService } from '@netamplify/nestjs-libraries/database/prisma/quota/quota.service';
@@ -30,6 +30,12 @@ export interface PublishResultView {
   post: {
     id: string;
     createdAt: string;
+    // additive M3 calendar fields — postCard linkage + scheduling time:
+    // the web calendar binds PostCard titles and places posts by scheduledAt
+    // (null when the post was published immediately; createdAt is the fallback).
+    postCardId: string;
+    scheduledAt: string | null;
+    postCard?: Pick<PostCardView, 'id' | 'title' | 'summary'> | null;
     targets: Array<{
       id: string;
       platform: Platform;
@@ -453,11 +459,14 @@ export class PublishService {
   /**
    * Convert Prisma Post → API view (no internal fields exposed).
    */
-  private toView(post: Post & { targets: PostTarget[] }): PublishResultView {
+  private toView(post: Post & { targets: PostTarget[]; postCard?: PostCardView | null }): PublishResultView {
     return {
       post: {
         id: post.id,
         createdAt: post.createdAt.toISOString(),
+        postCardId: post.postCardId,
+        scheduledAt: post.scheduledAt?.toISOString() ?? null,
+        ...(post.postCard ? { postCard: post.postCard } : {}),
         targets: post.targets.map((t) => ({
           id: t.id,
           platform: t.platform,

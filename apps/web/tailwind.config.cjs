@@ -254,29 +254,11 @@ module.exports = {
           },
         },
       }),
-      screens: {
-        mobile: {
-          raw: '(max-width: 1025px)',
-        },
-        tablet: {
-          raw: '(max-width: 1300px)',
-        },
-        iconBreak: {
-          raw: '(max-width: 1560px)',
-        },
-        maxMedia: {
-          raw: '(max-width: 1400px)',
-        },
-        minCustom: {
-          raw: '(min-height: 800px)',
-        },
-        custom: {
-          raw: '(max-height: 800px)',
-        },
-        xs: {
-          max: '401px',
-        },
-      },
+      // screens: removed for Tailwind 4 — the v3 `raw` screen definitions
+      // broke the build (Tailwind 4 derives unusable container rules from
+      // them). The six variants live in globals.css as @custom-variant
+      // declarations with identical values and names (the darkMode
+      // precedent). 'xs' was unused.
     },
   },
   plugins: [

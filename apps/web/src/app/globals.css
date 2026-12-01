@@ -11,6 +11,19 @@
  */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Tailwind 4 cannot compile the Postiz screens that use the v3 `raw` key
+ * (the build chokes on the container rules it derives from them), so the
+ * six raw screens are declared here as custom variants — same values, same
+ * class names (mobile:/tablet:/iconBreak:/maxMedia:/minCustom:/custom:),
+ * following the darkMode precedent above.
+ */
+@custom-variant mobile ((max-width: 1025px));
+@custom-variant tablet ((max-width: 1300px));
+@custom-variant iconBreak ((max-width: 1560px));
+@custom-variant maxMedia ((max-width: 1400px));
+@custom-variant minCustom ((min-height: 800px));
+@custom-variant custom ((max-height: 800px));
+
 /* Postiz theme tokens — ported verbatim from apps/frontend/src/app/colors.scss */
 :root {
   .dark {
@@ -275,4 +288,29 @@
     font-family: "Helvetica Neue", Arial, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
+}
+
+/* Calendar CSS — ported from postiz apps/frontend/src/app/global.scss
+   (M3 calendar port): the striped background of past cells and the
+   "Date passed" hint on empty past day-view slots. */
+.repeated-strip {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--new-bgColorInner),
+    var(--new-bgColorInner) 4px,
+    var(--new-big-strips) 4px,
+    var(--new-big-strips) 8px
+  );
+}
+
+.col-calendar:hover:before {
+  content: 'Date passed';
+  color: var(--color-text);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+  opacity: 30%;
+  font-size: 14px;
 }

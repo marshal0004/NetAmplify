@@ -107,3 +107,29 @@ export const CrossIcon: FC<IconProps> = ({
     />
   </svg>
 );
+
+// ChevronUpIcon (postiz index.tsx:123) — copied verbatim for the calendar
+// port (month view "show less" on phones).
+export const ChevronUpIcon: FC<IconProps> = ({
+  size = 20,
+  className,
+  ...props
+}) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width={size}
+    height={size}
+    viewBox="0 0 20 20"
+    fill="none"
+    className={className}
+    {...props}
+  >
+    <path
+      d="M15 12.5L10 7.5L5 12.5"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);

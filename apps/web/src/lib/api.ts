@@ -120,10 +120,21 @@ export interface PostTarget {
   publishedAt?: string | null;
 }
 
+/** The PostCard projection the posts endpoints include when available (M3). */
+export interface PostCardRef {
+  id: string;
+  title: string;
+  summary: string;
+}
+
 export interface Post {
   post: {
     id: string;
     createdAt: string;
+    /** postCard linkage + scheduling time — additive M3 calendar fields. */
+    postCardId?: string;
+    scheduledAt?: string | null;
+    postCard?: PostCardRef | null;
     targets: PostTarget[];
   };
 }
@@ -312,6 +323,16 @@ export const api = {
     },
     get: (token: string, id: string) =>
       apiFetch<Post>(`/api/posts/${id}`, {}, token),
+    /** M3 drag-reschedule: PATCH /api/posts/:id { scheduledAt } → updated post. */
+    reschedule: (token: string, postId: string, scheduledAt: string) =>
+      apiFetch<Post>(
+        `/api/posts/${postId}`,
+        { method: 'PATCH', body: JSON.stringify({ scheduledAt }) },
+        token,
+      ),
+    /** M3 cancel: DELETE /api/posts/:id → 204 (post + targets deleted). */
+    cancel: (token: string, postId: string) =>
+      apiFetch<void>(`/api/posts/${postId}`, { method: 'DELETE' }, token),
     retry: (token: string, postId: string, targetId: string) =>
       apiFetch<{ id: string; status: string }>(
         `/api/posts/${postId}/targets/${targetId}/retry`,
