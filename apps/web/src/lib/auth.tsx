@@ -108,4 +108,10 @@ export function useAuth() {
   return ctx;
 }
 
+/** Read the raw JWT from the cookie (OAuth redirects + raw fetch calls). */
+export function getTokenCookie(): string | undefined {
+  if (typeof document === 'undefined') return undefined;
+  return getCookie(COOKIE_NAME);
+}
+
 export { ApiError };

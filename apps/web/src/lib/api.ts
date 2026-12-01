@@ -206,6 +206,13 @@ export const api = {
     /** OAuth start — returns the platform authorize URL (full-page redirect). */
     oauthStart: (platform: string) =>
       `${BACKEND_URL}/api/oauth/${platform.toLowerCase()}/start`,
+    /** X (Twitter) one-click browser login (blocks up to 5 minutes). */
+    captureTwitter: (token: string) =>
+      apiFetch<{ id: string; username: string }>(
+        '/api/connections/twitter-cookie/capture',
+        { method: 'POST' },
+        token,
+      ),
   },
   postcards: {
     list: (token: string, page = 1, pageSize = 12) =>
@@ -259,6 +266,21 @@ export const api = {
       ),
   },
   publish: {
+    /** X cookie-mode test publish via the Playwright endpoint. */
+    testPublishTwitter: (token: string) =>
+      apiFetch<{ id: string; url: string; success: boolean; error?: string }>(
+        '/api/publish/twitter-cookie-web',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            title: 'Test Post from NetAmplify',
+            body: `Hello from NetAmplify! This is a test post via Playwright (real Chrome TLS). ${new Date().toISOString()}`,
+            url: 'https://github.com/marshal0004/NetAmplify',
+            hashtags: ['netamplify', 'test'],
+          }),
+        },
+        token,
+      ),
     publish: (
       token: string,
       postCardId: string,

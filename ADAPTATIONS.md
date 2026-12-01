@@ -50,6 +50,13 @@ apps/frontend/src/components/LivePreviewGrid.tsx | 105 | bg-white ring-zinc-200 
 apps/frontend/src/components/MediaLibrary.tsx | 52 | bg-white ring-zinc-200 → bg-card ring-border | Issue 2 fix: theme-aware card background
 apps/frontend/src/pages/History.tsx | 66 | bg-zinc-50 → bg-card | Issue 2 fix: theme-aware status row
 
+apps/web/src/components/ui/icons.tsx | - | Subset port of Postiz components/ui/icons/index.tsx (DropdownArrowIcon/PlusIcon + matched Check/Cross) | only needed icons; postiz per-icon modeEmitter light/dark fill wiring dropped — currentColor follows text color in both themes
+apps/web/src/components/ui/input.tsx | - | New component styled in Postiz input language | replaces ad-hoc native inputs app-wide
+apps/web/src/components/ui/select.tsx | - | Generic select on Postiz pattern (automation.select.component.tsx: trigger button + dropdown + click-outside) | @mantine/hooks useClickOutside replaced with a local listener — avoids installing Mantine for one hook
+apps/web/src/components/views/connections.tsx | - | Behavior ported verbatim from Vite ConnectChecklist.tsx (fields/steps/docs/trust copy/OAuth redirect/X browser capture/Test Publish/Why-is-this-safe) into Postiz card styling | react-query → SWR (apps/web server-state lib); token from cookie instead of localStorage; only the 10 user-fixed platforms render from @/lib/platforms; X merged to one row (TWITTER_COOKIE preferred); YOUTUBE/THREADS trust copy written in same tone (missing in Vite app)
+apps/web/src/lib/api.ts | - | + captureTwitter / testPublishTwitter endpoints | Vite app called these via raw fetch; typed here
+apps/web/src/lib/auth.tsx | - | + getTokenCookie() export | OAuth redirect + raw fetches need the raw JWT
+
 ## M3 — Dashboard, PostRow, Calendar
 (pending)
 
