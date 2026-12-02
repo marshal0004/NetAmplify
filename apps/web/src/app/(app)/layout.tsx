@@ -4,6 +4,7 @@ import { ReactNode } from 'react';
 
 import { AuthProvider } from '@/lib/auth';
 import { LayoutShell } from '@/components/layout/shell';
+import { PostDrawerProvider } from '@/components/posts/post-drawer';
 
 // (app) route group — every page behind the shell.
 // Server-side guard: no token cookie → /login (mirrors the Vite app's
@@ -19,7 +20,12 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
 
   return (
     <AuthProvider>
-      <LayoutShell>{children}</LayoutShell>
+      <LayoutShell>
+        {/* One shared PostDrawer at the app shell: the composer opens it after
+            a publish, calendar cards open it on click, and History rows open it
+            — all the same drawer instance (no per-view provider, no new page). */}
+        <PostDrawerProvider>{children}</PostDrawerProvider>
+      </LayoutShell>
     </AuthProvider>
   );
 }

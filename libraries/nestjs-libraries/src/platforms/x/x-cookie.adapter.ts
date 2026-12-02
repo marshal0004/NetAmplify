@@ -401,11 +401,22 @@ export class XCookieAdapter implements PlatformAdapter {
         if (btn) btn.click();
       });
 
-      // Poll for confirmation — 45s total. X's compose dialog behavior varies:
-      // sometimes the URL changes, sometimes the dialog closes but URL stays,
-      // sometimes a toast appears. Check ALL signals.
+      // Poll for confirmation — 45s total. Only TWO signals are trustworthy
+      // proof that a tweet was actually created: the "Your post was sent"
+      // success toast, or the page URL becoming a real /status/{id} permalink.
+      // X also closes the compose dialog, leaves /compose/post, empties the
+      // editor, and shows the home timeline when it bounces the user to /home,
+      // an interstitial, or a login/error page with NO tweet created — so those
+      // signals alone are inconclusive and must NOT mark success (that was the
+      // false-positive bug). Keep polling until a toast or permalink appears.
       let posted = false;
       let duplicateError = false;
+      let toastSeen = false;
+      // Capture the posted tweet's permalink (https://x.com/{handle}/status/{id})
+      // whenever the page URL becomes one — this is the real "View Post" URL,
+      // not the useless /home the old code returned. Tracked on every poll so
+      // we catch it even if it appears a beat after the toast.
+      let tweetUrl: string | null = null;
       for (let i = 0; i < 45; i++) {
         await page.waitForTimeout(1000);
         const state = await page.evaluate(() => {
@@ -432,12 +443,23 @@ export class XCookieAdapter implements PlatformAdapter {
           return { url, hasToast, editorEmpty, editorExists, urlChanged, dialogGone, hasTimeline, hasDuplicateError };
         });
 
+        // Capture the permalink as soon as the URL becomes a tweet status URL.
+        if (/\/status\/\d+/.test(state.url)) {
+          tweetUrl = state.url;
+        }
+        if (state.hasToast) {
+          toastSeen = true;
+        }
+
         if (state.hasDuplicateError) {
           duplicateError = true;
           break;
         }
-        // Success = ANY of these signals (toast, URL change, dialog gone, editor empty, timeline appeared)
-        if (state.hasToast || state.urlChanged || state.dialogGone || (state.editorEmpty && !state.editorExists) || state.hasTimeline) {
+        // Real confirmation = success toast OR a captured /status/ permalink.
+        // urlChanged / dialogGone / editorEmpty / hasTimeline are intentionally
+        // excluded — they also fire on /home bounces and interstitials with no
+        // tweet created, which was the false-positive bug.
+        if (state.hasToast || tweetUrl) {
           posted = true;
           break;
         }
@@ -447,17 +469,58 @@ export class XCookieAdapter implements PlatformAdapter {
         throw new PublishError('VALIDATION', 'X rejected: "Whoops! You already said that." (duplicate tweet)');
       }
 
+      // SUCCESS requires a real /status/{id} permalink to return — that is the
+      // only artifact we can safely surface as the post URL + tweet id. The old
+      // code fell back to url:'https://x.com/home' + id:'ui-posted' whenever the
+      // permalink was missing, which reported success for tweets that were
+      // never created. That fallback is now removed.
       if (posted) {
-        this._logger.log(
-          `Tweet posted successfully (image attached: ${imageAttached ? 'yes' : 'no'})`
+        // The toast can fire a beat before the URL settles onto the /status/
+        // permalink — give X ~2s to navigate, then re-read the page URL as a
+        // last attempt to capture the real permalink.
+        if (!tweetUrl) {
+          for (let i = 0; i < 4; i++) {
+            await page.waitForTimeout(500);
+            const finalUrl = page.url();
+            if (/\/status\/\d+/.test(finalUrl)) {
+              tweetUrl = finalUrl;
+              break;
+            }
+          }
+        }
+        if (tweetUrl) {
+          // Extract the numeric tweet id from the permalink — real id, never
+          // the old 'ui-posted' placeholder.
+          const idMatch = tweetUrl.match(/\/status\/(\d+)/);
+          const tweetId = idMatch ? idMatch[1] : '';
+          this._logger.log(
+            `Tweet posted successfully (image attached: ${imageAttached ? 'yes' : 'no'}) — permalink ${tweetUrl}`,
+          );
+          return {
+            id: tweetId,
+            url: tweetUrl,
+          };
+        }
+        // Toast seen but no permalink captured — X confirmed the post but we
+        // have no permalink to return. Cannot fall back to the placeholder
+        // values, so drop through to the failure below (NETWORK → retry).
+        this._logger.warn(
+          'X showed the success toast but no tweet permalink was captured — ' +
+            'returning failure to avoid a false-positive success.',
         );
-        return {
-          id: 'ui-posted',
-          url: 'https://x.com/home',
-        };
       }
 
-      throw new PublishError('NETWORK', 'Could not confirm tweet was posted after 45s');
+      // No real confirmation captured: either no toast AND no permalink, or the
+      // toast fired but we could not capture a permalink. Either way we must NOT
+      // report success. NETWORK class so the worker retries per existing policy.
+      throw new PublishError(
+        'NETWORK',
+        toastSeen
+          ? 'X showed the success toast ("Your post was sent") but no tweet permalink was captured. ' +
+            'The tweet may have been posted — please verify your X account.'
+          : 'X did not confirm the tweet was published (no post permalink captured and no success toast appeared). ' +
+            'The tweet may not have been posted — please verify your X account.',
+      );
     } catch (e) {
       if (e instanceof PublishError) throw e;
       throw new PublishError('NETWORK', `Playwright X publish failed: ${(e as Error)?.message || String(e)}`);

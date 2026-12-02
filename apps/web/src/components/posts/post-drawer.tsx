@@ -42,7 +42,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
-import useSWR from 'swr';
+import useSWR, { mutate as globalMutate } from 'swr';
 import dayjs from 'dayjs';
 import { api, type PostTarget } from '@/lib/api';
 import { getTokenCookie } from '@/lib/auth';
@@ -83,12 +83,24 @@ export function PostDrawerProvider({
     (v: string | string[]) => setIds(Array.isArray(v) ? v : [v]),
     [],
   );
+  // After a retry/cancel/delete inside the drawer, revalidate every SWR cache
+  // keyed to posts/publish — that refreshes the History list, the Calendar
+  // list and this drawer's own post, without each view wiring its own hook.
+  const handleChange = useCallback(() => {
+    onChanged?.();
+    void globalMutate(
+      (key) =>
+        Array.isArray(key) &&
+        typeof key[0] === 'string' &&
+        /posts|publish/.test(key[0]),
+    );
+  }, [onChanged]);
   const drawerApi = useMemo(() => ({ openPost }), [openPost]);
   return (
     <Ctx.Provider value={drawerApi}>
       {children}
       {ids && (
-        <PostDrawer ids={ids} onClose={() => setIds(null)} onChanged={onChanged} />
+        <PostDrawer ids={ids} onClose={() => setIds(null)} onChanged={handleChange} />
       )}
     </Ctx.Provider>
   );
@@ -337,8 +349,12 @@ function PostDrawer({
   const p = post?.post;
 
   // Poll while a target is in flight (postflare polls while status
-  // === 'publishing'; NetAmplify has per-target PUBLISHING).
-  const inFlight = p?.targets.some((t) => t.status === 'PUBLISHING');
+  // === 'publishing'; NetAmplify has per-target PUBLISHING). Include QUEUED so
+  // the user sees the QUEUED → PUBLISHING → SUCCESS/FAILED transition live
+  // right after publishing from the composer.
+  const inFlight = p?.targets.some(
+    (t) => t.status === 'PUBLISHING' || t.status === 'QUEUED',
+  );
   useEffect(() => {
     if (!inFlight) return;
     const t = setInterval(() => void mutate(), 4000);
@@ -440,6 +456,7 @@ function PostDrawer({
       {editing && editCard && p && (
         <ComposerModal
           open
+          embeddedInDrawer
           postCard={editCard}
           initialPlatforms={p.targets.map((t) => t.platform)}
           scheduledAt={p.scheduledAt}
@@ -491,9 +508,9 @@ function PostBody({
               ).format('ddd MMM D, YYYY, HH:mm')}`
             : `${state === 'QUEUED' ? 'Scheduled for ' : ''}${dayjs(when).format('ddd MMM D, YYYY, HH:mm')}`}
         </span>
-        {totalAttempts > 1 && (
+        {totalAttempts > post.targets.length && (
           <span className="text-[12px] text-textItemBlur">
-            {totalAttempts} attempts
+            {totalAttempts} attempts across {post.targets.length} platforms
           </span>
         )}
         {liveUrl && (
@@ -543,9 +560,13 @@ function PostBody({
               <p className="text-[13px] text-textItemBlur">{card.summary}</p>
             )}
             {card.description && (
-              <p className="whitespace-pre-wrap break-words text-[13px] leading-[1.5] text-newTextColor">
-                {card.description}
-              </p>
+              <div
+                className="break-words text-[13px] leading-[1.5] text-newTextColor [&_p]:my-[6px] [&_p:first-child]:mt-0 [&_p:last-child]:mb-0"
+                // card.description is the user's own TipTap HTML (stored on
+                // the PostCard) — render it as rich text instead of leaking a
+                // raw literal <p></p> into the preview.
+                dangerouslySetInnerHTML={{ __html: card.description }}
+              />
             )}
             {card.techStack.length > 0 && (
               <div className="flex flex-wrap gap-[6px]">
@@ -634,6 +655,65 @@ function TimelineStep({
   );
 }
 
+/** Decode literal `\uXXXX` escapes that platforms embed inside their JSON
+ *  error blobs (Instagram/Facebook return localized messages as escaped
+ *  sequences, which otherwise render as a wall of "\u0915\u093e…"). */
+function decodeUnicode(s: string): string {
+  return s.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) =>
+    String.fromCodePoint(parseInt(hex, 16)),
+  );
+}
+
+/** A platform error rendered as a friendly summary + a collapsible monospace
+ *  log, so a 14-line IG JSON rejection stops blowing out the drawer height. */
+function ErrorLog({ error }: { error: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const decoded = useMemo(() => decodeUnicode(error), [error]);
+  const summary = useMemo(() => {
+    const m = decoded.match(/\{[\s\S]*?"message"[\s\S]*?\}/);
+    if (!m) return null;
+    try {
+      const obj = JSON.parse(m[0]);
+      const e = obj.error ?? obj;
+      return [
+        e.message,
+        e.code != null ? `code ${e.code}` : null,
+        e.error_subcode != null ? `sub ${e.error_subcode}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    } catch {
+      return null;
+    }
+  }, [decoded]);
+  return (
+    <div className="mt-[4px] flex flex-col gap-[4px]">
+      {summary && (
+        <p className="break-words text-[12px] font-[600] text-red-400">
+          {summary}
+        </p>
+      )}
+      <div
+        className={clsx(
+          'overflow-auto rounded-[6px] bg-black/30 p-[8px] font-mono text-[11px] leading-[1.4] text-red-300',
+          expanded ? 'max-h-[280px]' : 'max-h-[76px]',
+        )}
+      >
+        <pre className="whitespace-pre-wrap break-words">{decoded}</pre>
+      </div>
+      {decoded.length > 160 && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="self-start text-[11px] text-btnPrimary hover:underline"
+        >
+          {expanded ? 'Show less' : 'Show full log'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function TargetCard({
   post,
   target,
@@ -692,11 +772,7 @@ function TargetCard({
     if (target.status === 'FAILED') {
       return (
         <TimelineStep state="failed" label="Failed">
-          {target.error && (
-            <p className="whitespace-pre-wrap break-words text-[12px] text-red-400">
-              {target.error}
-            </p>
-          )}
+          {target.error && <ErrorLog error={target.error} />}
           {target.attempts != null && target.attempts >= 3 && (
             <p className="text-[12px] text-textItemBlur">
               Max attempts (3) reached — reconnect the platform to retry.

@@ -72,6 +72,10 @@ const makeId = (length: number) => {
   return text;
 };
 
+// minimum loader display so a fast local publish still shows the
+// "Publishing your post…" overlay instead of flashing off instantly
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 // postiz postValues (add.edit.modal.tsx): a plain-text card description is
 // split into paragraphs so the editor loads it as tiptap content
 const toHtml = (content: string) =>
@@ -90,8 +94,16 @@ const toLocalInput = (v?: string | null, d?: Dayjs) =>
 export interface ComposerModalProps {
   open: boolean;
   onClose: () => void;
-  /** refresh hook after a publish (calendar refetch etc.) */
-  onPublished?: () => void;
+  /** After a successful publish this receives the new post id. The caller
+   *  decides the destination: the calendar / compose views open the shared
+   *  PostDrawer (usePostDrawer().openPost) and refresh their list; the
+   *  PostDrawer's own edit copy just mutates the open drawer. The composer
+   *  itself no longer navigates. */
+  onPublished?: (postId: string) => void;
+  /** true when this composer is mounted INSIDE the PostDrawer (editing a
+   *  queued post's card). On publish it must NOT open a new drawer or call
+   *  onClose — onPublished (the drawer's mutate) handles cleanup. */
+  embeddedInDrawer?: boolean;
   /** editing an existing PostCard (a scheduled post of it) — reused, not recreated */
   postCard?: PostCard;
   /** the platforms of the post being edited (target platforms) */
@@ -108,11 +120,89 @@ const FieldLabel = ({ children }: { children: ReactNode }) => (
   <div className="text-[13px] font-[500] text-newTextColor">{children}</div>
 );
 
+// Publish loader overlay — a conic-gradient ring (standard CSS loader
+// template) + the platforms being published + a shimmer bar. Shown while the
+// create+publish API calls are in flight, before the PostDrawer opens.
+const PublishLoader: React.FC<{
+  count: number;
+  platforms: ComposerIntegration[];
+}> = ({ count, platforms }) => (
+  <div className="fixed inset-0 z-[400] flex items-center justify-center bg-black/60 backdrop-blur-sm">
+    <style>{`@keyframes naPublishSpin{to{transform:rotate(360deg)}}@keyframes naPublishShimmer{0%{transform:translateX(-120%)}100%{transform:translateX(320%)}}`}</style>
+    <div className="flex w-[340px] max-w-[92vw] flex-col items-center gap-[18px] rounded-[16px] border border-newTableBorder bg-newBgColorInner p-[28px] shadow-2xl">
+      <div
+        className="relative grid place-items-center"
+        style={{ width: 76, height: 76 }}
+      >
+        <div
+          style={{
+            width: 76,
+            height: 76,
+            borderRadius: '50%',
+            background:
+              'conic-gradient(from 0deg, transparent 0deg, #612BD3 270deg, #D82D7E 360deg)',
+            WebkitMask:
+              'radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 6px))',
+            mask: 'radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 6px))',
+            animation: 'naPublishSpin 0.9s linear infinite',
+          }}
+        />
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          className="absolute text-btnPrimary"
+        >
+          <path
+            d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </div>
+      <div className="text-center">
+        <p className="text-[15px] font-[600] text-newTextColor">
+          Publishing your post…
+        </p>
+        <p className="mt-[4px] text-[12px] text-textItemBlur">
+          Sending to {count} platform{count === 1 ? '' : 's'}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-[6px]">
+        {platforms.slice(0, 8).map((p) => (
+          <PlatformIcon
+            key={p.id}
+            identifier={p.identifier}
+            size={22}
+            className="rounded-[5px]"
+            iconClassName="rounded-[5px]"
+          />
+        ))}
+        {platforms.length > 8 && (
+          <span className="text-[11px] text-textItemBlur">
+            +{platforms.length - 8}
+          </span>
+        )}
+      </div>
+      <div className="relative h-[4px] w-full overflow-hidden rounded-full bg-newColColor">
+        <div
+          className="absolute inset-y-0 w-[40%] rounded-full bg-gradient-to-r from-[#612BD3] to-[#D82D7E]"
+          style={{ animation: 'naPublishShimmer 1.4s ease-in-out infinite' }}
+        />
+      </div>
+    </div>
+  </div>
+);
+
 export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
   const {
     open,
     onClose,
     onPublished,
+    embeddedInDrawer,
     postCard,
     initialPlatforms,
     scheduledAt,
@@ -321,35 +411,49 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
           mediaUrls,
         };
 
-        // the composer CREATES the PostCard first, then publishes it; an
-        // edit reuses the existing card
-        let cardId = postCard?.id;
-        if (cardId) {
-          await api.postcards.update(token, cardId, data);
-        } else {
-          const card = await api.postcards.create(
+        const doPublish = async () => {
+          // the composer CREATES the PostCard first, then publishes it; an
+          // edit reuses the existing card
+          let cardId = postCard?.id;
+          if (cardId) {
+            await api.postcards.update(token, cardId, data);
+          } else {
+            const card = await api.postcards.create(
+              token,
+              data as Parameters<typeof api.postcards.create>[1]
+            );
+            cardId = card.id;
+          }
+
+          const platforms = platformRows
+            .filter((c) => selected.includes(c.id))
+            .map((c) => ({ platform: c.platform }));
+
+          return api.publish.publish(
             token,
-            data as Parameters<typeof api.postcards.create>[1]
+            cardId!,
+            platforms,
+            makeId(32),
+            mode === 'schedule'
+              ? dayjs(scheduledAtLocal).toISOString()
+              : undefined
           );
-          cardId = card.id;
+        };
+
+        // Keep the "Publishing your post…" loader on screen for at least a
+        // beat — the create+publish calls are fast on a local backend and the
+        // overlay shouldn't flash off. The publish result is what opens the
+        // shared PostDrawer (live per-platform status), via onPublished.
+        const [published] = await Promise.all([doPublish(), sleep(900)]);
+
+        // Hand the new post id to the caller: the calendar/compose views open
+        // the shared PostDrawer (usePostDrawer().openPost) and refresh; the
+        // PostDrawer's own edit copy (embeddedInDrawer) just mutates the open
+        // drawer. The composer no longer navigates to /publish/{id}.
+        onPublished?.(published.post.id);
+        if (!embeddedInDrawer) {
+          onClose();
         }
-
-        const platforms = platformRows
-          .filter((c) => selected.includes(c.id))
-          .map((c) => ({ platform: c.platform }));
-
-        await api.publish.publish(
-          token,
-          cardId!,
-          platforms,
-          makeId(32),
-          mode === 'schedule'
-            ? dayjs(scheduledAtLocal).toISOString()
-            : undefined
-        );
-
-        onPublished?.();
-        onClose();
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Publish failed');
       } finally {
@@ -370,6 +474,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
       scheduledAtLocal,
       onPublished,
       onClose,
+      embeddedInDrawer,
     ]
   );
 
@@ -678,7 +783,17 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
   );
 
   if (variant === 'page') {
-    return content;
+    return (
+      <>
+        {content}
+        {loading && (
+          <PublishLoader
+            count={selected.length}
+            platforms={selectedIntegrations}
+          />
+        )}
+      </>
+    );
   }
 
   if (!open) return null;
@@ -690,6 +805,12 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
       <div className="relative flex-1 min-w-0 flex flex-col text-newTextColor overflow-y-auto">
         {content}
       </div>
+      {loading && (
+        <PublishLoader
+          count={selected.length}
+          platforms={selectedIntegrations}
+        />
+      )}
     </div>,
     document.body
   );

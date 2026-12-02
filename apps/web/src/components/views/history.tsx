@@ -44,10 +44,7 @@ import { getTokenCookie } from '@/lib/auth';
 import { PLATFORM_ROWS, platformName } from '@/lib/platforms';
 import { PlatformIcon } from '@/components/PlatformIcon';
 import { PostRow } from '@/components/posts/post-row';
-import {
-  PostDrawerProvider,
-  usePostDrawer,
-} from '@/components/posts/post-drawer';
+import { usePostDrawer } from '@/components/posts/post-drawer';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import {
@@ -135,8 +132,7 @@ export function HistoryView() {
   };
 
   return (
-    <PostDrawerProvider onChanged={() => void mutate()}>
-      <div className="flex-1 min-h-0 overflow-y-auto bg-newBgColor">
+    <div className="flex-1 min-h-0 overflow-y-auto bg-newBgColor">
         <div className="w-full max-w-[1100px] mx-auto p-[20px] mobile:p-[12px] flex flex-col gap-[20px]">
           {/* PageHeader (postflare) */}
           <div>
@@ -334,11 +330,10 @@ export function HistoryView() {
           )}
         </div>
       </div>
-    </PostDrawerProvider>
   );
 }
 
-/** The row list — a child of PostDrawerProvider so rows can open it. */
+/** The row list — opens the shared PostDrawer (mounted at the app shell). */
 function HistoryList({ posts }: { posts: CalendarPost[] }) {
   const { openPost } = usePostDrawer();
   return (

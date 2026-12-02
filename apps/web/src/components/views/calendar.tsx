@@ -58,6 +58,7 @@ import { PLATFORMS, platformIcon, platformName } from '@/lib/platforms';
 import { isBrandMark, PlatformIcon } from '@/components/PlatformIcon';
 import { ChevronUpIcon, CrossIcon } from '@/components/ui/icons';
 import { PostRow } from '@/components/posts/post-row';
+import { usePostDrawer } from '@/components/posts/post-drawer';
 import { ComposerModal } from '@/components/composer/composer-modal';
 import {
   isUpcoming,
@@ -448,6 +449,10 @@ export const CalendarProvider: FC<{
     openComposer,
   };
 
+  // open the shared PostDrawer (mounted at the app shell) — the calendar's
+  // composer opens it after a publish, and CalendarItem opens it on click.
+  const { openPost: openDrawer } = usePostDrawer();
+
   return (
     <CalendarContext.Provider value={value}>
       {children}
@@ -460,9 +465,10 @@ export const CalendarProvider: FC<{
           open
           date={composer?.date}
           onClose={() => setComposer(null)}
-          onPublished={() => {
+          onPublished={(postId) => {
             setComposer(null);
             reloadCalendarView();
+            openDrawer(postId);
           }}
         />
       )}
@@ -1274,6 +1280,8 @@ const CalendarItem: FC<{
     openPost,
   } = props;
 
+  const { openPost: openDrawer } = usePostDrawer();
+
   const [{ opacity }, dragRef] = useDrag(
     () => ({
       type: 'post',
@@ -1291,135 +1299,143 @@ const CalendarItem: FC<{
   // the first target with an error is this post's error (postiz: post.error)
   const firstError = post.targets.find((t) => t.error)?.error;
   const hasLiveUrl = post.targets.some((t) => t.platformPostUrl);
+  const title = postTitle(post) || 'no content';
+  const time = postDate(post).format(isUSCitizen() ? 'hh:mm A' : 'HH:mm');
+  const failedCount = post.targets.filter((t) => t.status === 'FAILED').length;
+  const statusLabel =
+    state === 'PUBLISHED'
+      ? 'Published'
+      : state === 'ERROR'
+        ? failedCount > 0
+          ? `Failed · ${failedCount}`
+          : 'Failed'
+        : 'Scheduled';
 
   return (
     <div
       ref={dragRef as unknown as React.Ref<HTMLDivElement>}
-      className={clsx(
-        'w-full flex h-full flex-1 flex-col group',
-        'relative',
-        state === 'ERROR' && 'rounded-[10px] ring-2 ring-red-500',
-        state === 'PUBLISHED' && 'rounded-[10px] ring-2 ring-green-500',
-      )}
+      onClick={() => openDrawer(post.id)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openDrawer(post.id);
+        }
+      }}
+      role="button"
+      tabIndex={0}
+      title={`Open "${title}"`}
       style={{
         opacity,
       }}
+      className={clsx(
+        'group relative mx-auto flex w-full cursor-pointer flex-col rounded-[10px] border transition-all duration-150',
+        display !== 'month' && 'max-w-[460px]',
+        state === 'ERROR' && 'border-red-500/50 bg-red-500/5 hover:border-red-500',
+        state === 'PUBLISHED' &&
+          'border-green-500/40 bg-green-500/5 hover:border-green-500',
+        state === 'QUEUED' &&
+          'border-newTableBorder bg-newColColor hover:border-btnPrimary/60',
+        'hover:shadow-[0_6px_20px_rgba(0,0,0,0.28)] hover:-translate-y-[1px]',
+        isBeforeNow && '!opacity-70 !grayscale',
+        display === 'month' && 'mobile:rounded-[8px] mobile:p-[4px]',
+      )}
     >
-      {state === 'ERROR' && (
-        <div
-          className={clsx(
-            'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-red-500 flex items-center justify-center text-white text-[11px] font-bold cursor-pointer',
-            display === 'month' && 'mobile:hidden',
-          )}
-          title={firstError || 'An error occurred while publishing this post'}
-        >
-          !
-        </div>
-      )}
-      {state === 'PUBLISHED' && (
-        <div
-          className={clsx(
-            'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-green-500 flex items-center justify-center text-white text-[11px] font-bold',
-            display === 'month' && 'mobile:hidden',
-          )}
-        >
-          ✓
-        </div>
-      )}
+      {/* status is shown as a text chip in the header below */}
       <div
         className={clsx(
-          'text-white text-[11px] max-h-[24px] h-[24px] min-h-[24px] w-full rounded-tr-[10px] rounded-tl-[10px] flex items-center justify-center gap-[6px] px-[5px] bg-btnPrimary',
+          'flex items-center justify-between gap-[6px] px-[10px] pt-[7px]',
           display === 'month' && 'mobile:hidden',
         )}
       >
-        {/* postiz shows the post's tags here; NetAmplify posts have no tags
-            yet (M6), so the slot shows the post's time instead */}
-        <div className="group-hover:hidden cursor-pointer">
-          {postDate(post).format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
-        </div>
-        {hasLiveUrl && (
-          <div
-            className="hidden group-hover:block hover:underline cursor-pointer"
-            onClick={openPost}
-          >
-            <OpenPost />
-          </div>
-        )}
-        <div
-          className="hidden group-hover:block hover:underline cursor-pointer text-red-500"
-          onClick={deletePost}
+        <span className="shrink-0 text-[11px] font-[600] text-textItemBlur">
+          {time}
+        </span>
+        <span
+          className={clsx(
+            'rounded-[5px] px-[6px] py-[1px] text-[10px] font-[600] uppercase tracking-[0.3px]',
+            state === 'PUBLISHED' && 'bg-green-500/15 text-green-400',
+            state === 'ERROR' && 'bg-red-500/15 text-red-400',
+            state === 'QUEUED' && 'bg-newBgColorInner text-newTableTextFocused',
+          )}
         >
-          <DeletePost />
+          {statusLabel}
+        </span>
+        <div className="flex flex-1 items-center justify-end gap-[8px]">
+          {hasLiveUrl && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openPost();
+              }}
+              aria-label="Open the live post"
+              title="Open the live post"
+              className="hidden text-textItemBlur transition hover:text-btnPrimary group-hover:block"
+            >
+              <OpenPost />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              deletePost();
+            }}
+            aria-label="Delete post"
+            title="Delete"
+            className="hidden text-textItemBlur transition hover:text-red-400 group-hover:block"
+          >
+            <DeletePost />
+          </button>
         </div>
       </div>
       <div
         className={clsx(
-          'gap-[5px] w-full flex h-full flex-1 rounded-br-[10px] rounded-bl-[10px] p-[8px] text-[14px] bg-newColColor',
-          'relative',
-          display === 'month' &&
-            'mobile:p-[4px] mobile:rounded-[10px] mobile:justify-center',
-          isBeforeNow && '!grayscale',
+          'px-[10px] pt-[3px] text-[12px] font-[500] leading-[1.35] text-newTextColor',
+          display === 'month' ? 'line-clamp-1 mobile:hidden' : 'line-clamp-2',
         )}
       >
-        {/* postiz renders the channel's avatar + platform mark; NetAmplify
-            posts have N targets, so the target platform marks stand in.
-            On the avatar-only phone month cells only the first shows. */}
-        <div
-          className={clsx(
-            'relative min-w-[20px] flex items-center gap-[2px] shrink-0',
-            display === 'month' && 'mobile:flex-col mobile:items-center',
-          )}
-        >
-          {post.targets.slice(0, 3).map((target, index) => (
-            <PlatformIcon
-              key={target.id}
-              identifier={platformIcon(target.platform)}
-              size={12}
-              inactive={isBeforeNow}
-              className={clsx(
-                'relative',
-                display === 'month' && index > 0 && 'mobile:hidden',
-              )}
-              iconClassName="w-[12px] h-[12px] rounded-[8px] border border-fifth"
-              markClassName={clsx(
-                'bg-newColColor',
-                display === 'month' && 'mobile:hidden',
-              )}
-            />
-          ))}
-          {post.targets.length > 3 && (
-            <span
-              className={clsx(
-                'text-[10px] text-textColor',
-                display === 'month' && 'mobile:hidden',
-              )}
-            >
-              +{post.targets.length - 3}
-            </span>
-          )}
-        </div>
-        <div
-          className={clsx(
-            'w-full flex-1 flex flex-col min-h-[40px]',
-            display === 'month' && 'mobile:hidden',
-          )}
-        >
-          <div className="w-full relative">
-            <div className="absolute top-0 start-0 w-full text-ellipsis break-words line-clamp-1 text-start">
-              {postTitle(post) || 'no content'}
-            </div>
-          </div>
-        </div>
-        {showTime && (
-          <div
+        {title}
+      </div>
+      <div
+        className={clsx(
+          'flex items-center gap-[3px] px-[10px] pb-[8px] pt-[5px]',
+          display === 'month' &&
+            'mobile:flex-col mobile:items-center mobile:gap-[2px] mobile:pt-[2px]',
+        )}
+      >
+        {post.targets.slice(0, 4).map((target, index) => (
+          <PlatformIcon
+            key={target.id}
+            identifier={platformIcon(target.platform)}
+            size={14}
+            inactive={isBeforeNow}
+            className="relative"
+            iconClassName={clsx(
+              'w-[14px] h-[14px] rounded-[3px] border border-fifth',
+              display === 'month' && index > 0 && 'mobile:hidden',
+            )}
+          />
+        ))}
+        {post.targets.length > 4 && (
+          <span
             className={clsx(
-              'text-textColor/50 text-[12px] whitespace-nowrap flex items-center',
+              'ml-[2px] rounded-[5px] bg-newBgColorInner px-[5px] py-[1px] text-[9px] font-[600] text-textItemBlur',
+              display === 'month' && 'mobile:hidden',
             )}
           >
-            {postDate(post).format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
-          </div>
+            +{post.targets.length - 4}
+          </span>
+        )}
+        {showTime && (
+          <span className="ml-auto text-[10px] text-textItemBlur">{time}</span>
         )}
       </div>
+      {state === 'ERROR' && firstError && (
+        <div className="pointer-events-none absolute inset-x-[10px] -bottom-[4px] z-30 hidden rounded-[6px] bg-black/90 px-[8px] py-[4px] text-[10px] leading-[1.3] text-red-300 group-hover:block">
+          {firstError.slice(0, 100)}
+        </div>
+      )}
     </div>
   );
 });

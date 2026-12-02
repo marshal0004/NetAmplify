@@ -36,7 +36,7 @@
 // Facebook Login → graph.facebook.com. Using the wrong host fails with
 // error 190: "Invalid OAuth access token - Cannot parse access token".
 
-import { Injectable } from '@nestjs/common';
+import { Injectable, Inject, Logger } from '@nestjs/common';
 import type {
   PlatformAdapter,
   PkcePair,
@@ -48,7 +48,10 @@ import type {
 } from '../adapter.interface';
 import { PublishError } from '../adapter.interface';
 import type { Platform } from '@prisma/client';
-import { isVideoMedia, ensurePublicMediaUrl } from '../../services/uploads-dir';
+import { isVideoMedia, ensurePublicMediaUrl, resolveLocalUploadPath } from '../../services/uploads-dir';
+import type { IStorageProvider } from '../../upload/storage.interface';
+import { STORAGE_PROVIDER } from '../../upload/storage.interface';
+import sharp from 'sharp';
 
 // Instagram's own OAuth endpoints (NOT Facebook's). The authorize endpoint
 // is www.instagram.com/oauth/authorize (aligned with postflare's
@@ -108,6 +111,12 @@ export class InstagramAdapter implements PlatformAdapter {
   readonly name = 'Instagram';
   readonly toolTip = 'Connect your Instagram account (Standalone — no FB Page needed)';
   readonly kind = 'OAUTH' as const;
+
+  private readonly logger = new Logger(InstagramAdapter.name);
+
+  constructor(
+    @Inject(STORAGE_PROVIDER) private readonly _storage: IStorageProvider,
+  ) {}
 
   /**
    * Returns true when INSTAGRAM_APP_ID + INSTAGRAM_APP_SECRET are set.
@@ -515,6 +524,67 @@ export class InstagramAdapter implements PlatformAdapter {
     // work without a publicly-fetchable URL.
     const mediaUrl = await ensurePublicMediaUrl(rawMediaUrl);
 
+    // Instagram media aspect-ratio guards (error 36003).
+    //
+    // Meta's Content Publishing API rejects feed images whose width/height ratio
+    // is outside 0.8 (4:5) → 1.91:1 with HTTP 400 code 36003 ("The aspect ratio
+    // is not supported"). This was the exact failure in the backend logs: a wide
+    // banner image was sent as-is and IG rejected it. Postiz + Postflare do NOT
+    // normalize — they surface the rejection as a permanent failure. We instead
+    // fetch the image, letterbox-pad it onto a valid-ratio canvas with sharp,
+    // re-upload the padded bytes via the storage provider (S3/Supabase → public
+    // HTTPS Meta can fetch; local → UPLOADS_DIR + PUBLIC_APP_URL), and send THAT
+    // URL — so the publish succeeds and the full image is preserved (no cropping).
+    //
+    // ERROR PROPAGATION (the previous bug): normalizeInstagramImage used to
+    // swallow fetch/sharp/upload errors and return null, which made this caller
+    // fall back to the ORIGINAL out-of-ratio URL → IG rejected it with 36003.
+    // It now throws PublishError('VALIDATION', ...) on any failure (only
+    // returning null when the image is ALREADY in range). We do NOT catch it
+    // here — the throw propagates through publish() and the worker marks the
+    // target FAILED with the human-readable message. The out-of-ratio original
+    // is NEVER silently sent to IG again.
+    //
+    // Videos (REELS) accept 0.8:1 (4:5) → 1.78:1 (9:16). We cannot cheaply pad
+    // a video (re-encoding is too heavy for the publish path), so we validate
+    // the ratio up-front and REJECT out-of-range videos with a clear VALIDATION
+    // error so the user knows to re-encode locally. If the ratio cannot be read
+    // (sharp + ffprobe both fail), we log a warning and send as-is rather than
+    // blocking the publish.
+    let publishMediaUrl = mediaUrl;
+    if (!isVideo) {
+      const normalized = await normalizeInstagramImage(mediaUrl, this._storage);
+      if (normalized) {
+        publishMediaUrl = normalized;
+        this.logger.log(`Padded IG image to a supported aspect ratio → ${normalized}`);
+      }
+    } else {
+      // REELS video ratio guard — reject before wasting a /media create + 60s
+      // transcode poll that ends in ERROR. readVideoAspectRatio returns null
+      // when the ratio cannot be determined (don't block in that case).
+      const videoRatio = await readVideoAspectRatio(mediaUrl, this.logger);
+      if (videoRatio !== null) {
+        const IG_REEL_MIN_RATIO = 0.8; // 4:5
+        const IG_REEL_MAX_RATIO = 1.78; // 9:16
+        if (videoRatio < IG_REEL_MIN_RATIO || videoRatio > IG_REEL_MAX_RATIO) {
+          throw new PublishError(
+            'VALIDATION',
+            `Instagram REELS requires aspect ratio between 0.8:1 (4:5) and ` +
+              `1.78:1 (9:16); the provided video is ${videoRatio.toFixed(3)}:1 ` +
+              `and cannot be published. Re-encode the video to fit (e.g. ` +
+              `\`ffmpeg -i in.mp4 -vf "scale=1080:-2" -t 60 -c:v libx264 -crf 23 out.mp4\` ` +
+              `for 9:16, or crop/pad to 4:5).`,
+          );
+        }
+      } else {
+        this.logger.warn(
+          `Could not determine IG REELS video aspect ratio for ${mediaUrl} — ` +
+            `sending the video as-is. Meta may reject it if the ratio is outside ` +
+            `0.8:1–1.78:1.`,
+        );
+      }
+    }
+
     // Build caption.
     //
     // Per-platform override: formatted.options.caption (set by the
@@ -556,8 +626,8 @@ export class InstagramAdapter implements PlatformAdapter {
       caption,
       access_token: creds.accessToken,
       ...(isVideo
-        ? { media_type: 'REELS', video_url: mediaUrl }
-        : { image_url: mediaUrl }),
+        ? { media_type: 'REELS', video_url: publishMediaUrl }
+        : { image_url: publishMediaUrl }),
     });
 
     const createResp = await fetch(`${IG_GRAPH_BASE}/${igUserId}/media`, {
@@ -670,9 +740,21 @@ export class InstagramAdapter implements PlatformAdapter {
       throw new PublishError('NETWORK', 'Instagram returned no post id');
     }
 
+    // Fetch the real permalink for the published media so the UI's "View Post"
+    // button opens the actual post on instagram.com — NOT the homepage.
+    // Meta exposes the permalink via GET /{mediaId}?fields=permalink (postiz +
+    // postflare do the same in their igPermalink helpers). Falls back to the
+    // user's profile URL (still better than the bare homepage) when the
+    // permalink isn't returned yet (rare race right after media_publish).
+    const permalink = await fetchInstagramPermalink(
+      publishData.id,
+      creds.accessToken,
+      creds.username,
+    );
+
     return {
       id: publishData.id,
-      url: `https://www.instagram.com/`,
+      url: permalink,
     };
   }
 }
@@ -810,4 +892,282 @@ export function rewriteLocalhostUrlForMeta(url: string): string {
       `Cannot parse image URL: ${url}. Ensure it is a valid URL.`,
     );
   }
+}
+
+/**
+ * Fetch the published Instagram media's permalink (the instagram.com/p/... URL).
+ *
+ * Meta exposes it via GET /v21.0/{mediaId}?fields=permalink. Called right after
+ * media_publish succeeds so the worker stores the real post URL on
+ * PostTarget.platformPostUrl — the UI's "View Post" button opens it. Mirrors
+ * postiz's igPermalink + postflare's igPermalink helpers.
+ *
+ * Returns the profile URL `https://www.instagram.com/{username}/` (still
+ * better than the bare homepage) when the permalink isn't returned yet — a
+ * rare race right after media_publish — or when the call fails.
+ */
+async function fetchInstagramPermalink(
+  mediaId: string,
+  accessToken: string,
+  username?: string,
+): Promise<string> {
+  try {
+    const resp = await fetch(
+      `${IG_GRAPH_BASE}/${mediaId}?fields=permalink&access_token=${encodeURIComponent(accessToken)}`,
+    );
+    if (resp.ok) {
+      const data = (await resp.json()) as { permalink?: string };
+      if (data.permalink) return data.permalink;
+    }
+  } catch {
+    // network/parse error — fall through to the profile fallback
+  }
+  const clean = username ? username.replace(/^@/, '') : '';
+  return clean ? `https://www.instagram.com/${clean}/` : 'https://www.instagram.com/';
+}
+
+/**
+ * Normalize an Instagram feed image's aspect ratio into Meta's supported range
+ * (0.8:1 / 4:5 → 1.91:1) by letterbox-padding it onto a larger canvas with
+ * sharp, then re-uploading the padded bytes via the storage provider so Meta's
+ * Graph API can fetch a public HTTPS URL of the corrected image.
+ *
+ * Returns the NEW public URL when the image was out of range + was padded.
+ * Returns null ONLY when the original is already in range (no work needed —
+ * the caller sends the original URL as-is, which is safe).
+ *
+ * THROWS PublishError('VALIDATION', ...) when the image is out of range AND
+ * normalization cannot be completed — fetch failure, sharp decode failure,
+ * missing width/height, sharp transform failure, or storage re-upload failure.
+ * The caller (publish()) MUST propagate this throw so the publish fails with a
+ * clear VALIDATION error instead of falling back to the original out-of-ratio
+ * URL (which Meta would reject with code 36003 "The aspect ratio is not
+ * supported"). Silently returning null on these errors was the root cause of
+ * the 36003 rejections in the backend logs.
+ *
+ * Padding strategy (fit: 'contain' preserves the FULL image — no cropping):
+ *   - too wide (ratio > 1.91): grow the canvas HEIGHT so width/height = 1.91
+ *     (bars added top + bottom)
+ *   - too tall (ratio < 0.8):  grow the canvas WIDTH  so width/height = 0.8
+ *     (bars added left + right)
+ * The bar color is a neutral dark (#18181b) matching the app background so the
+ * padded image reads as a framed post rather than a JPEG artifact.
+ */
+async function normalizeInstagramImage(
+  sourceUrl: string,
+  storage: IStorageProvider,
+): Promise<string | null> {
+  const IG_MIN_RATIO = 0.8; // 4:5
+  const IG_MAX_RATIO = 1.91; // 1.91:1
+
+  // 1. Fetch the source image bytes (it's already a public HTTPS URL — Meta
+  //    can fetch it, so the backend can too). A fetch failure here means Meta
+  //    would hit the SAME failure when downloading image_url — surface it as a
+  //    VALIDATION error instead of sending the bad URL and getting a 36003.
+  let buf: Buffer;
+  try {
+    const resp = await fetch(sourceUrl, { redirect: 'follow' });
+    if (!resp.ok) {
+      throw new PublishError(
+        'VALIDATION',
+        `Failed to normalize image for Instagram: source image URL returned ` +
+          `HTTP ${resp.status} ${resp.statusText} (${sourceUrl}). Meta's servers ` +
+          `would hit the same error fetching image_url — fix the URL before publishing.`,
+      );
+    }
+    buf = Buffer.from(await resp.arrayBuffer());
+  } catch (err) {
+    if (err instanceof PublishError) throw err;
+    throw new PublishError(
+      'VALIDATION',
+      `Failed to normalize image for Instagram: could not fetch source image from ` +
+        `${sourceUrl} — ${(err as Error).message}. Meta's servers would hit the ` +
+        `same error — fix the URL before publishing.`,
+    );
+  }
+
+  // 2. Read pixel dimensions. If sharp can't decode the image, Meta likely
+  //    can't either — surface as VALIDATION rather than sending a bad URL.
+  let width = 0;
+  let height = 0;
+  try {
+    const meta = await sharp(buf).metadata();
+    width = meta.width || 0;
+    height = meta.height || 0;
+  } catch (err) {
+    throw new PublishError(
+      'VALIDATION',
+      `Failed to normalize image for Instagram: sharp could not decode the image ` +
+        `from ${sourceUrl} — ${(err as Error).message}. Ensure the file is a valid ` +
+        `JPEG, PNG, WebP, or GIF image.`,
+    );
+  }
+  if (!width || !height) {
+    throw new PublishError(
+      'VALIDATION',
+      `Failed to normalize image for Instagram: sharp decoded the image from ` +
+        `${sourceUrl} but returned no width/height. The file may be corrupt or an ` +
+        `unsupported format.`,
+    );
+  }
+
+  const ratio = width / height;
+  if (ratio >= IG_MIN_RATIO && ratio <= IG_MAX_RATIO) {
+    return null; // already valid — no padding needed, send the original as-is
+  }
+
+  // 3. Compute the padded target canvas (preserve the full image via contain).
+  let targetW: number;
+  let targetH: number;
+  if (ratio > IG_MAX_RATIO) {
+    // too wide → grow height to bring ratio down to 1.91
+    targetW = width;
+    targetH = Math.round(width / IG_MAX_RATIO);
+  } else {
+    // too tall → grow width to bring ratio up to 0.8
+    targetW = Math.round(height * IG_MIN_RATIO);
+    targetH = height;
+  }
+
+  // 4. Letterbox-pad onto the target canvas (sharp 'contain' fits the original
+  //    inside the box preserving its aspect ratio + fills the rest with the
+  //    background color). Output JPEG (IG's preferred format). A failure here
+  //    means the padded image can't be produced — surface as VALIDATION so the
+  //    publish fails cleanly instead of sending the out-of-ratio original.
+  let padded: Buffer;
+  try {
+    padded = await sharp(buf)
+      .resize({
+        width: targetW,
+        height: targetH,
+        fit: 'contain',
+        background: { r: 24, g: 24, b: 27, alpha: 1 },
+      })
+      .jpeg({ quality: 90, mozjpeg: true })
+      .toBuffer();
+  } catch (err) {
+    throw new PublishError(
+      'VALIDATION',
+      `Failed to normalize image for Instagram: sharp could not pad the image ` +
+        `(${width}x${height}, ratio ${ratio.toFixed(3)}:1) onto a ${targetW}x${targetH} ` +
+        `canvas — ${(err as Error).message}.`,
+    );
+  }
+
+  // 5. Re-upload the padded bytes. S3/Supabase → public HTTPS URL Meta can
+  //    fetch; local → /uploads/<file> resolved to PUBLIC_APP_URL below. A
+  //    failure here means Meta would have no URL to fetch — surface as
+  //    VALIDATION rather than sending the out-of-ratio original.
+  let storedUrl: string;
+  try {
+    const stored = await storage.uploadBuffer(padded, 'image/jpeg', '.jpg');
+    storedUrl = stored.url;
+  } catch (err) {
+    throw new PublishError(
+      'VALIDATION',
+      `Failed to normalize image for Instagram: the padded image was produced ` +
+        `but could not be re-uploaded to storage — ${(err as Error).message}. ` +
+        `Check STORAGE_PROVIDER config + bucket credentials.`,
+    );
+  }
+  // ensurePublicMediaUrl returns absolute HTTPS URLs as-is + resolves relative
+  // /uploads/ paths against PUBLIC_APP_URL (throws if unreachable — the caller
+  // surfaces that as a VALIDATION error rather than sending a bad URL to Meta).
+  return ensurePublicMediaUrl(storedUrl);
+}
+
+/**
+ * Read a video's aspect ratio (width / height) for IG REELS validation.
+ *
+ * REELS accepts 0.8:1 (4:5) → 1.78:1 (9:16). Out-of-range videos are rejected
+ * by Meta — we surface that BEFORE sending to avoid a wasted /media create +
+ * 60s transcode poll that ends in ERROR.
+ *
+ * Strategy (cheap → expensive):
+ *   1. Fetch the bytes + try sharp(buf).metadata() — sharp reads width/height
+ *      for some container/codec combos (it shells out to ffprobe internally
+ *      when built with ffmpeg support). Fast path when it works.
+ *   2. Fall back to the `ffprobe` CLI (available on the backend host) reading
+ *      the local file path (for /uploads/ URLs) or the public URL directly.
+ *   3. Return null if both fail — the caller logs a warning and sends the
+ *      video as-is (do not block a publish we cannot validate).
+ *
+ * We deliberately do NOT re-encode the video — that is too heavy for the
+ * publish path. The caller rejects out-of-range videos with a clear message
+ * so the user re-encodes locally.
+ */
+async function readVideoAspectRatio(
+  sourceUrl: string,
+  logger: Logger,
+): Promise<number | null> {
+  // 1. Try sharp on the fetched bytes (works for some formats; most videos
+  //    fall through to ffprobe).
+  try {
+    const resp = await fetch(sourceUrl, { redirect: 'follow' });
+    if (resp.ok) {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      const meta = await sharp(buf).metadata();
+      if (meta.width && meta.height) {
+        return meta.width / meta.height;
+      }
+    }
+  } catch (err) {
+    // sharp couldn't read the video metadata (common for .mp4/.mov) — fall
+    // through to ffprobe. debug-level because this is the expected path for
+    // most videos, not a real error.
+    logger.debug(
+      `sharp could not read IG video metadata for ${sourceUrl}: ${(err as Error).message} — falling back to ffprobe.`,
+    );
+  }
+
+  // 2. Fall back to ffprobe. Resolve /uploads/ URLs (relative OR absolute
+  //    PUBLIC_APP_URL) to a local disk path so ffprobe reads from disk (faster
+  //    + avoids Meta's tunnel roundtrip). For other HTTPS URLs (S3/B2/R2),
+  //    ffprobe fetches them directly.
+  const localPath = resolveLocalUploadPath(sourceUrl);
+  const probeTarget = localPath ?? sourceUrl;
+  try {
+    // Inline require (matching uploads-dir.ts style) — lazy-load child_process
+    // only when sharp fails, so the common image-heavy path never touches it.
+    const { execFile } = require('child_process') as typeof import('child_process');
+    const stdout = await new Promise<string>((resolve, reject) => {
+      execFile(
+        'ffprobe',
+        [
+          '-v',
+          'error',
+          '-select_streams',
+          'v:0',
+          '-show_entries',
+          'stream=width,height',
+          '-of',
+          'csv=p=0',
+          probeTarget,
+        ],
+        { timeout: 15000 },
+        (error, out) => {
+          if (error) reject(error);
+          else resolve(out.trim());
+        },
+      );
+    });
+    // Output: "WIDTH,HEIGHT" (single video stream selected).
+    const parts = stdout.split(',').map((p) => parseInt(p.trim(), 10));
+    if (
+      parts.length >= 2 &&
+      parts[0] &&
+      parts[1] &&
+      !Number.isNaN(parts[0]) &&
+      !Number.isNaN(parts[1])
+    ) {
+      return parts[0] / parts[1];
+    }
+  } catch (err) {
+    logger.warn(
+      `Could not read IG video aspect ratio via ffprobe for ${sourceUrl}: ${(err as Error).message}. ` +
+        `Sending the video as-is — Meta may reject it if the ratio is outside 0.8:1–1.78:1.`,
+    );
+  }
+
+  return null;
 }
