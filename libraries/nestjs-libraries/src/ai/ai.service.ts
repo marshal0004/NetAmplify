@@ -83,6 +83,17 @@ function resolveGeminiModel(): string {
   return (process.env.GEMINI_MODEL || GEMINI_MODEL_DEFAULT).trim();
 }
 
+/**
+ * Per-request timeout in ms. Default 30s covers a normal VLM (image) call
+ * (typically 10–25s) while still failing fast on a stalled connection.
+ * Override via GEMINI_TIMEOUT_MS for slow networks or large image inputs.
+ */
+const GEMINI_TIMEOUT_MS_DEFAULT = 30_000;
+function resolveGeminiTimeoutMs(): number {
+  const raw = Number(process.env.GEMINI_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : GEMINI_TIMEOUT_MS_DEFAULT;
+}
+
 interface GeminiTextPart {
   text: string;
 }
@@ -147,13 +158,35 @@ export class AiService {
     };
 
     let resp: Response;
+    const timeoutMs = resolveGeminiTimeoutMs();
     try {
       resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        // Native Node fetch (Node 18+) supports AbortSignal.timeout, which
+        // aborts the whole request (connect + body) after ms. Without this,
+        // a stalled connection (silent geo-block, dropped TCP, hung upstream)
+        // waits forever — the request hangs with no response, which is what
+        // users see as "stuck, no output".
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (e) {
+      // AbortError name is 'TimeoutError' for AbortSignal.timeout in newer Node,
+      // 'AbortError' otherwise — normalize both to a clear timeout message.
+      const isTimeout =
+        e instanceof Error &&
+        (e.name === 'TimeoutError' || e.name === 'AbortError');
+      if (isTimeout) {
+        throw new ServiceError(
+          'INTERNAL',
+          `Gemini API request timed out after ${timeoutMs}ms. ` +
+            `This usually means the network can't reach ` +
+            `generativelanguage.googleapis.com (firewall/geo-block) or ` +
+            `Google is slow. Check connectivity and GEMINI_API_KEY, ` +
+            `or raise GEMINI_TIMEOUT_MS.`,
+        );
+      }
       throw new ServiceError(
         'INTERNAL',
         `Could not reach the Gemini API: ${e instanceof Error ? e.message : String(e)}`,
