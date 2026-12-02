@@ -67,8 +67,21 @@ export interface ScheduleSuggestion {
 // Gemini REST client (native fetch)
 // ---------------------------------------------------------------------------
 
-const GEMINI_MODEL = 'gemini-2.0-flash';
+/**
+ * The Gemini model to call. Overridable via GEMINI_MODEL so a model
+ * deprecation (Google retires old versions regularly — gemini-2.0-flash was
+ * removed in favor of gemini-3.8-flash) never requires a code change: just
+ * set GEMINI_MODEL in .env.
+ *
+ * gemini-3.8-flash is the current fast multimodal model (text + image input),
+ * which is what the VLM + LLM stages need.
+ */
+const GEMINI_MODEL_DEFAULT = 'gemini-3.8-flash';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+function resolveGeminiModel(): string {
+  return (process.env.GEMINI_MODEL || GEMINI_MODEL_DEFAULT).trim();
+}
 
 interface GeminiTextPart {
   text: string;
@@ -123,7 +136,7 @@ export class AiService {
     parts: GeminiPart[],
     opts: { temperature?: number; maxOutputTokens?: number; json?: boolean } = {},
   ): Promise<string> {
-    const url = `${GEMINI_BASE}/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+    const url = `${GEMINI_BASE}/${resolveGeminiModel()}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
     const body: GeminiGenerateRequest = {
       contents: [{ role: 'user', parts }],
       generationConfig: {
@@ -157,6 +170,28 @@ export class AiService {
     if (!resp.ok) {
       const msg =
         data?.error?.message || `Gemini API returned HTTP ${resp.status}`;
+      // Surface actionable guidance for the two most common failures:
+      //   404 — the configured model was retired (Google deprecates old model
+      //         versions often). Tell the user to set GEMINI_MODEL.
+      //   400 "User location is not supported" — Google AI Studio is blocked
+      //         in the caller's region. Suggest a VPN/proxy or Vertex AI.
+      if (resp.status === 404) {
+        throw new ServiceError(
+          'VALIDATION_ERROR',
+          `Gemini model "${resolveGeminiModel()}" is not available. ` +
+            `Set GEMINI_MODEL in your .env to a current model (e.g. ` +
+            `gemini-3.8-flash). Original error: ${msg}`,
+        );
+      }
+      if (resp.status === 400 && /location is not supported/i.test(msg)) {
+        throw new ServiceError(
+          'VALIDATION_ERROR',
+          `The Gemini API is not available from this server's region ` +
+            `(Google AI Studio geo-restriction). Run the backend from a ` +
+            `supported region, route it through a VPN/proxy, or use a ` +
+            `Vertex AI key instead. Original error: ${msg}`,
+        );
+      }
       throw new ServiceError(
         resp.status >= 400 && resp.status < 500 ? 'VALIDATION_ERROR' : 'INTERNAL',
         `Gemini error: ${msg}`,

@@ -101,6 +101,8 @@ You should get back a JSON object with one entry per platform:
 | Symptom | Cause / fix |
 | --- | --- |
 | `GEMINI_API_KEY is not set...` in the dialog | The backend didn't load the key. Confirm it's in `.env` in the **repo root** and you **restarted** the backend. |
+| `Gemini model "..." is not available` | Google retired the configured model (they deprecate old versions often — `gemini-2.0-flash` and `gemini-2.5-flash` are both gone). Set `GEMINI_MODEL="gemini-3.8-flash"` in `.env` and restart. |
+| `Gemini API is not available from this server's region` | Google AI Studio is geo-blocked where the backend is running (common on cloud VMs in unsupported regions). Run the backend from a supported region, route it through a VPN/proxy, or use a Vertex AI key instead. |
 | `Gemini error: API key not valid...` | The key is wrong/expired. Re-copy it from AI Studio. |
 | `Gemini returned an empty response` | Transient — click the option again. The free tier can occasionally return empty under load. |
 | `Could not reach the Gemini API` | Network/firewall is blocking `generativelanguage.googleapis.com`. |
