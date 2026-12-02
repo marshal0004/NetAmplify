@@ -316,127 +316,13 @@ export class AiService {
   }
 
   // -------------------------------------------------------------------------
-  // VLM: analyze the uploaded image(s) → a structured description
+  // VLM stage: REMOVED for the demo (2026-12-03) — the image round-trip made
+  // generation slow and fragile (30s timeouts, Google 503 overload), and a
+  // failed VLM stage degraded to text-only anyway. Content is generated from
+  // the title + description alone. To re-enable the vision layer after the
+  // demo, restore analyzeImages()/guessMime()/fetchRemoteMedia() from git
+  // commit 821da52 and re-add the call in generatePerPlatformContent().
   // -------------------------------------------------------------------------
-
-  private async analyzeImages(
-    mediaUrls: string[],
-  ): Promise<string | null> {
-    if (!mediaUrls.length) return null;
-
-    const parts: GeminiPart[] = [
-      {
-        text:
-          'You are a social-media content analyst. Describe the attached image(s) ' +
-          'in 4-6 short bullet points: the subject, the mood, key visual elements, ' +
-          'colors, and any text/logos visible. Be concrete and factual — this ' +
-          'description will be used to write platform-specific social posts. ' +
-          'Do NOT write the posts themselves; only describe what you see.',
-      },
-    ];
-
-    let attached = 0;
-    // Dedupe — the postcards controller sends imageUrl + mediaUrls, which
-    // usually share the first file (the composer sets imageUrl = mediaUrls[0]).
-    // Without dedupe the same image gets base64'd into the prompt twice.
-    for (const url of [...new Set(mediaUrls)].slice(0, 4)) {
-      // Two ways to get the bytes:
-      //   1. Local /uploads file (STORAGE_PROVIDER=local / dev ngrok flow)
-      //   2. HTTP download for remote URLs — with STORAGE_PROVIDER=s3 the
-      //      PostCard stores Supabase/S3 public URLs, which readLocalUploadFile
-      //      always returns null for. Without this fallback the VLM stage was
-      //      silently skipped for every S3-backed upload ("no locally-readable
-      //      images"), so the image never influenced the generated copy.
-      //      Same pattern XCookieAdapter already uses to attach media.
-      const local = readLocalUploadFile(url);
-      const remote = local ? null : await this.fetchRemoteMedia(url);
-      const buf = local ?? remote?.buffer;
-      const mime = remote?.mime ?? this.guessMime(url);
-      if (!buf || !mime) continue;
-      parts.push({
-        inlineData: { mimeType: mime, data: buf.toString('base64') },
-      });
-      attached += 1;
-    }
-
-    if (attached === 0) {
-      this.logger.warn(
-        `analyzeImages: no locally-readable images out of ${mediaUrls.length} URLs — skipping VLM stage`,
-      );
-      return null;
-    }
-
-    try {
-      return await this.callGemini(parts, { temperature: 0.4, maxOutputTokens: 512 });
-    } catch (e) {
-      // The VLM stage is an ENRICHMENT — if it fails, the LLM can still write
-      // copy from the title + description. Log + degrade gracefully.
-      this.logger.warn(
-        `VLM stage failed (${e instanceof Error ? e.message : String(e)}); continuing with text only`,
-      );
-      return null;
-    }
-  }
-
-  private guessMime(url: string): string | null {
-    const clean = url.split(/[?#]/)[0].toLowerCase();
-    if (clean.endsWith('.jpg') || clean.endsWith('.jpeg')) return 'image/jpeg';
-    if (clean.endsWith('.png')) return 'image/png';
-    if (clean.endsWith('.gif')) return 'image/gif';
-    if (clean.endsWith('.webp')) return 'image/webp';
-    return null;
-  }
-
-  /**
-   * Download a remote media URL (S3/Supabase public bucket, ngrok /uploads
-   * tunnel, etc.) into a Buffer so the VLM can analyze it. Returns the bytes
-   * + the MIME type (from the response Content-Type, falling back to the URL
-   * extension) or null on ANY failure — analyzeImages degrades to text-only
-   * generation when this returns null, by design.
-   */
-  private async fetchRemoteMedia(
-    url: string,
-  ): Promise<{ buffer: Buffer; mime: string } | null> {
-    if (!/^https?:\/\//i.test(url)) return null;
-    try {
-      const resp = await fetch(url, {
-        // Fail fast — a slow bucket must not stall the whole AI generation.
-        signal: AbortSignal.timeout(15_000),
-        headers: {
-          // Supabase storage ignores this; ngrok-free needs it to skip its
-          // "Visit Site" interstitial, which would return an HTML page.
-          'ngrok-skip-browser-warning': 'true',
-        },
-      });
-      if (!resp.ok) {
-        this.logger.warn(
-          `analyzeImages: HTTP ${resp.status} downloading media ${url}`,
-        );
-        return null;
-      }
-      const mime =
-        resp.headers.get('content-type')?.split(';')[0]?.trim() ||
-        this.guessMime(url) ||
-        '';
-      if (!mime.startsWith('image/')) return null;
-      // Gemini inline_data limit is ~20MB per part — stay well under it.
-      const ab = await resp.arrayBuffer();
-      if (ab.byteLength === 0 || ab.byteLength > 15 * 1024 * 1024) {
-        this.logger.warn(
-          `analyzeImages: media ${url} skipped (${ab.byteLength} bytes)`,
-        );
-        return null;
-      }
-      return { buffer: Buffer.from(ab), mime };
-    } catch (e) {
-      this.logger.warn(
-        `analyzeImages: download failed for ${url}: ${
-          e instanceof Error ? e.message : String(e)
-        }`,
-      );
-      return null;
-    }
-  }
 
   // -------------------------------------------------------------------------
   // LLM: write unique copy per platform
@@ -457,7 +343,6 @@ export class AiService {
       throw new ServiceError('VALIDATION_ERROR', 'No platforms selected');
     }
 
-    const imageDescription = await this.analyzeImages(input.mediaUrls);
     const cleanDescription = this.stripHtml(input.description);
 
     const platformGuidance = input.platforms
@@ -471,7 +356,6 @@ export class AiService {
       `USER'S DRAFT\n` +
       `Title: ${input.title}\n` +
       `Description: ${cleanDescription}\n\n` +
-      (imageDescription ? `IMAGE ANALYSIS\n${imageDescription}\n\n` : '') +
       `PLATFORMS + GUIDANCE\n${platformGuidance}\n\n` +
       `Return a JSON object with EXACTLY these keys (one per platform id ` +
       `listed above) and no other keys. Each value is { "body": string, ` +

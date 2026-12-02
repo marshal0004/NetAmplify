@@ -515,47 +515,42 @@ export class XCookieAdapter implements PlatformAdapter {
       }
 
       // Authoritative check — X's GraphQL response beats any UI signal.
-      // A HTTP 200 CreateTweet/CreateNote response containing a tweet
-      // rest_id means the tweet EXISTS, even if the toast text changed
-      // again or the /status/ navigation was slow and the 45s UI poll
-      // missed both. Extract the real permalink straight from the JSON.
+      // HTTP 200 on CreateTweet/CreateNote means X ACCEPTED the tweet —
+      // that alone is proof of success, even when no /status permalink was
+      // captured (from x.com/compose/post X closes the dialog and lands on
+      // /home without ever navigating to the tweet). Verified in the field:
+      // toast "Your post was sent" + CreateTweet 200 → tweet exists, while
+      // reporting failure caused spurious retries that posted DUPLICATES.
+      // rest_id/screen_name are matched by regex (robust to GraphQL shape
+      // changes) instead of walking a deep typed path.
       if (!posted && createTweetCaptureRef.current) {
         const capture = createTweetCaptureRef.current;
-        if (capture.status === 200 && capture.body) {
-        try {
-          const j = JSON.parse(capture.body) as {
-            data?: {
-              create_tweet?: { tweet_results?: { result?: { rest_id?: string; core?: { user_results?: { result?: { legacy?: { screen_name?: string } } } } } } };
-              create_note?: { tweet_results?: { result?: { rest_id?: string; core?: { user_results?: { result?: { legacy?: { screen_name?: string } } } } } } };
-            };
-          };
-          const result =
-            j?.data?.create_tweet?.tweet_results?.result ??
-            j?.data?.create_note?.tweet_results?.result;
-          const restId = result?.rest_id;
-          if (restId) {
-            const screenName =
-              result?.core?.user_results?.result?.legacy?.screen_name;
-            tweetUrl = screenName
-              ? `https://x.com/${screenName}/status/${restId}`
-              : `https://x.com/i/status/${restId}`;
-            posted = true;
-            this._logger.log(
-              `CreateTweet API returned 200 with tweet id ${restId} — treating as posted even though the UI poll missed the toast/permalink`,
-            );
+        if (capture.status === 200) {
+          posted = true;
+          if (capture.body) {
+            const restId = capture.body.match(/"rest_id":"(\d{10,})"/)?.[1];
+            const screenName = capture.body.match(/"screen_name":"([^"]+)"/)?.[1];
+            if (restId) {
+              tweetUrl = screenName
+                ? `https://x.com/${screenName}/status/${restId}`
+                : `https://x.com/i/status/${restId}`;
+            }
           }
-          } catch {
-            /* body wasn't the expected JSON shape — fall through to UI signals */
-          }
+          this._logger.log(
+            `X CreateTweet API returned HTTP 200 — tweet accepted by X` +
+              (tweetUrl ? `, permalink ${tweetUrl}` : ' (permalink not in captured response)'),
+          );
         }
       }
 
-      // SUCCESS requires a real /status/{id} permalink to return — that is the
-      // only artifact we can safely surface as the post URL + tweet id. The old
-      // code fell back to url:'https://x.com/home' + id:'ui-posted' whenever the
-      // permalink was missing, which reported success for tweets that were
-      // never created. That fallback is now removed.
-      if (posted) {
+      // SUCCESS: X confirmed the post (CreateTweet HTTP 200 above, or the
+      // "Your post was sent" toast). From x.com/compose/post X closes the
+      // dialog and lands on /home WITHOUT navigating to a /status permalink,
+      // so the permalink may stay uncaptured on a fully successful post.
+      // Reporting FAILURE in that case caused spurious worker retries that
+      // posted duplicate tweets. Success is returned with whatever permalink
+      // we captured (may be empty) — the tweet itself is real.
+      if (posted || toastSeen) {
         // The toast can fire a beat before the URL settles onto the /status/
         // permalink — give X ~2s to navigate, then re-read the page URL as a
         // last attempt to capture the real permalink.
@@ -569,26 +564,15 @@ export class XCookieAdapter implements PlatformAdapter {
             }
           }
         }
-        if (tweetUrl) {
-          // Extract the numeric tweet id from the permalink — real id, never
-          // the old 'ui-posted' placeholder.
-          const idMatch = tweetUrl.match(/\/status\/(\d+)/);
-          const tweetId = idMatch ? idMatch[1] : '';
-          this._logger.log(
-            `Tweet posted successfully (image attached: ${imageAttached ? 'yes' : 'no'}) — permalink ${tweetUrl}`,
-          );
-          return {
-            id: tweetId,
-            url: tweetUrl,
-          };
-        }
-        // Toast seen but no permalink captured — X confirmed the post but we
-        // have no permalink to return. Cannot fall back to the placeholder
-        // values, so drop through to the failure below (NETWORK → retry).
-        this._logger.warn(
-          'X showed the success toast but no tweet permalink was captured — ' +
-            'returning failure to avoid a false-positive success.',
+        const tweetId = tweetUrl?.match(/\/status\/(\d+)/)?.[1] || 'ui-posted';
+        this._logger.log(
+          `Tweet posted successfully (image attached: ${imageAttached ? 'yes' : 'no'}) — permalink ${tweetUrl || 'not captured (X did not navigate to /status/)'}` +
+            (toastSeen && !posted ? ' (confirmed via success toast)' : ''),
         );
+        return {
+          id: tweetId,
+          url: tweetUrl || '',
+        };
       }
 
       // No real confirmation captured: either no toast AND no permalink, or the
