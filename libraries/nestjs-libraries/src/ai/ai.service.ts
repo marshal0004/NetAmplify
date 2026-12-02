@@ -336,11 +336,23 @@ export class AiService {
     ];
 
     let attached = 0;
-    for (const url of mediaUrls.slice(0, 4)) {
-      const buf = readLocalUploadFile(url);
-      if (!buf) continue;
-      const mime = this.guessMime(url);
-      if (!mime) continue;
+    // Dedupe — the postcards controller sends imageUrl + mediaUrls, which
+    // usually share the first file (the composer sets imageUrl = mediaUrls[0]).
+    // Without dedupe the same image gets base64'd into the prompt twice.
+    for (const url of [...new Set(mediaUrls)].slice(0, 4)) {
+      // Two ways to get the bytes:
+      //   1. Local /uploads file (STORAGE_PROVIDER=local / dev ngrok flow)
+      //   2. HTTP download for remote URLs — with STORAGE_PROVIDER=s3 the
+      //      PostCard stores Supabase/S3 public URLs, which readLocalUploadFile
+      //      always returns null for. Without this fallback the VLM stage was
+      //      silently skipped for every S3-backed upload ("no locally-readable
+      //      images"), so the image never influenced the generated copy.
+      //      Same pattern XCookieAdapter already uses to attach media.
+      const local = readLocalUploadFile(url);
+      const remote = local ? null : await this.fetchRemoteMedia(url);
+      const buf = local ?? remote?.buffer;
+      const mime = remote?.mime ?? this.guessMime(url);
+      if (!buf || !mime) continue;
       parts.push({
         inlineData: { mimeType: mime, data: buf.toString('base64') },
       });
@@ -373,6 +385,57 @@ export class AiService {
     if (clean.endsWith('.gif')) return 'image/gif';
     if (clean.endsWith('.webp')) return 'image/webp';
     return null;
+  }
+
+  /**
+   * Download a remote media URL (S3/Supabase public bucket, ngrok /uploads
+   * tunnel, etc.) into a Buffer so the VLM can analyze it. Returns the bytes
+   * + the MIME type (from the response Content-Type, falling back to the URL
+   * extension) or null on ANY failure — analyzeImages degrades to text-only
+   * generation when this returns null, by design.
+   */
+  private async fetchRemoteMedia(
+    url: string,
+  ): Promise<{ buffer: Buffer; mime: string } | null> {
+    if (!/^https?:\/\//i.test(url)) return null;
+    try {
+      const resp = await fetch(url, {
+        // Fail fast — a slow bucket must not stall the whole AI generation.
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          // Supabase storage ignores this; ngrok-free needs it to skip its
+          // "Visit Site" interstitial, which would return an HTML page.
+          'ngrok-skip-browser-warning': 'true',
+        },
+      });
+      if (!resp.ok) {
+        this.logger.warn(
+          `analyzeImages: HTTP ${resp.status} downloading media ${url}`,
+        );
+        return null;
+      }
+      const mime =
+        resp.headers.get('content-type')?.split(';')[0]?.trim() ||
+        this.guessMime(url) ||
+        '';
+      if (!mime.startsWith('image/')) return null;
+      // Gemini inline_data limit is ~20MB per part — stay well under it.
+      const ab = await resp.arrayBuffer();
+      if (ab.byteLength === 0 || ab.byteLength > 15 * 1024 * 1024) {
+        this.logger.warn(
+          `analyzeImages: media ${url} skipped (${ab.byteLength} bytes)`,
+        );
+        return null;
+      }
+      return { buffer: Buffer.from(ab), mime };
+    } catch (e) {
+      this.logger.warn(
+        `analyzeImages: download failed for ${url}: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      );
+      return null;
+    }
   }
 
   // -------------------------------------------------------------------------
