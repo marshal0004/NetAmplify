@@ -239,6 +239,21 @@ export class XCookieAdapter implements PlatformAdapter {
       await page.keyboard.type(tweetText, { delay: 50 });
       await page.waitForTimeout(1000);
 
+      // Verify the text actually landed in the editor. If focus was stolen
+      // (cookie banner, login interstitial, slow hydration), the keystrokes
+      // go nowhere — clicking Post would either be disabled or post an
+      // empty tweet. Fail here with a clear message instead.
+      const textLanded = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]');
+        return !!el && (el.textContent || '').trim().length > 0;
+      });
+      if (!textLanded) {
+        throw new PublishError(
+          'NETWORK',
+          'Tweet text did not land in the X compose editor — the keystrokes went nowhere. Aborting before clicking Post.',
+        );
+      }
+
       // If an image URL is provided, download it and attach it to the tweet.
       //
       // X's compose page has a hidden <input type="file"> for image/video
@@ -337,34 +352,30 @@ export class XCookieAdapter implements PlatformAdapter {
           } else {
             await fileInput.setInputFiles(tmpPath);
             this._logger.log(`setInputFiles() called via selector: ${usedSelector}`);
-            // Wait for X to finish uploading the media. X disables the Post
-            // button during upload + shows a progress spinner. We poll until:
-            //   1. The Post button is enabled (upload complete), OR
-            //   2. Timeout (180s for video, 30s for image).
-            const isVideoMedia = /\.(mp4|webm|mov|m4v|ogg)$/i.test(mediaUrl.split(/[?#]/)[0]);
-            const uploadTimeout = isVideoMedia ? 180_000 : 30_000;
-            const uploadDeadline = Date.now() + uploadTimeout;
-            let uploadComplete = false;
-            while (Date.now() < uploadDeadline) {
-              await page.waitForTimeout(2000);
-              const btnEnabled = await page.evaluate(() => {
-                const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
-                return btn ? !btn.disabled : false;
+            // Wait for X to actually attach the media. The old check polled
+            // the Post button's disabled state — but with text already typed
+            // the button is ALREADY enabled, so the poll exited after a single
+            // 2s tick ("upload waited 2s") and Post was clicked while the
+            // upload was still in flight → X silently dropped the submission
+            // (no toast, no permalink, no error). Instead, wait for the
+            // attachment preview thumbnail to render inside the compose
+            // dialog — that only appears once X has processed the media.
+            try {
+              await page.waitForSelector('[data-testid="attachments"]', {
+                timeout: 30_000,
               });
-              if (btnEnabled) {
-                uploadComplete = true;
-                break;
-              }
-            }
-            if (!uploadComplete) {
-              throw new PublishError(
-                'VALIDATION',
-                `Media upload to X did not complete within ${uploadTimeout / 1000}s ` +
-                  `(${isVideoMedia ? 'video' : 'image'}). The file may be too large or in an unsupported format.`,
+              // Give the thumbnail a beat to finish rendering/encoding.
+              await page.waitForTimeout(1500);
+              imageAttached = true;
+              this._logger.log('Media attached successfully (attachment preview rendered)');
+            } catch {
+              // Preview never appeared — X did not accept the media. Keep
+              // going text-only (same policy as a missing file input) but
+              // say so loudly.
+              this._logger.warn(
+                'Attachment preview did not render within 30s — X may not have accepted the media. Continuing text-only.',
               );
             }
-            imageAttached = true;
-            this._logger.log(`Media attached successfully (upload waited ${Math.round((Date.now() - (uploadDeadline - uploadTimeout)) / 1000)}s)`);
           }
 
           // Clean up temp file
@@ -379,6 +390,38 @@ export class XCookieAdapter implements PlatformAdapter {
         this._logger.log(`No media URL provided — posting text-only tweet`);
       }
 
+      // --- Network capture: X's own GraphQL response is the definitive ---
+      // --- signal of what happened to the submission.                  ---
+      // The UI poll below only trusts a toast + permalink, which misses the
+      // cases where X REJECTS the post at the API level (account flagged,
+      // rate limit, duplicate, media processing failure) and just keeps the
+      // compose dialog open with no visible error. Capturing the
+      // CreateTweet/CreateNote response tells us exactly why.
+      type XApiCapture = { status: number; body: string | null };
+      // Holder object (not a bare `let`) — the value is assigned inside the
+      // response closure, and TypeScript's control-flow analysis would
+      // otherwise narrow the variable to `null` at every read site.
+      const createTweetCaptureRef: { current: XApiCapture | null } = {
+        current: null,
+      };
+      const CREATE_TWEET_RE = /\/(?:CreateTweet|CreateNote)(?:\?|$)/;
+      page.on('response', (resp) => {
+        try {
+          if (!CREATE_TWEET_RE.test(resp.url())) return;
+          const status = resp.status();
+          resp
+            .text()
+            .then((body) => {
+              createTweetCaptureRef.current = { status, body: (body || '').slice(0, 8000) };
+            })
+            .catch(() => {
+              createTweetCaptureRef.current = { status, body: null };
+            });
+        } catch {
+          /* ignore */
+        }
+      });
+
       // Find and click the Post button
       const postButton = await page.$('button[data-testid="tweetButton"]');
       if (!postButton) {
@@ -390,16 +433,18 @@ export class XCookieAdapter implements PlatformAdapter {
         throw new PublishError('VALIDATION', 'Post button is disabled — tweet text was not entered properly');
       }
 
-      // Click Post (force + JS fallback)
+      // Click Post ONCE. The old code did a native click AND an unconditional
+      // JS btn.click() right after — double-firing the button while X was
+      // starting the submission.
       try {
-        await postButton.click({ force: true, timeout: 5000 });
+        await postButton.click({ timeout: 5000 });
       } catch {
-        // JS click fallback
+        // JS click fallback — only if the native click itself failed.
+        await page.evaluate(() => {
+          const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement;
+          if (btn) btn.click();
+        });
       }
-      await page.evaluate(() => {
-        const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement;
-        if (btn) btn.click();
-      });
 
       // Poll for confirmation — 45s total. Only TWO signals are trustworthy
       // proof that a tweet was actually created: the "Your post was sent"
@@ -469,6 +514,41 @@ export class XCookieAdapter implements PlatformAdapter {
         throw new PublishError('VALIDATION', 'X rejected: "Whoops! You already said that." (duplicate tweet)');
       }
 
+      // Authoritative check — X's GraphQL response beats any UI signal.
+      // A HTTP 200 CreateTweet/CreateNote response containing a tweet
+      // rest_id means the tweet EXISTS, even if the toast text changed
+      // again or the /status/ navigation was slow and the 45s UI poll
+      // missed both. Extract the real permalink straight from the JSON.
+      if (!posted && createTweetCaptureRef.current) {
+        const capture = createTweetCaptureRef.current;
+        if (capture.status === 200 && capture.body) {
+        try {
+          const j = JSON.parse(capture.body) as {
+            data?: {
+              create_tweet?: { tweet_results?: { result?: { rest_id?: string; core?: { user_results?: { result?: { legacy?: { screen_name?: string } } } } } } };
+              create_note?: { tweet_results?: { result?: { rest_id?: string; core?: { user_results?: { result?: { legacy?: { screen_name?: string } } } } } } };
+            };
+          };
+          const result =
+            j?.data?.create_tweet?.tweet_results?.result ??
+            j?.data?.create_note?.tweet_results?.result;
+          const restId = result?.rest_id;
+          if (restId) {
+            const screenName =
+              result?.core?.user_results?.result?.legacy?.screen_name;
+            tweetUrl = screenName
+              ? `https://x.com/${screenName}/status/${restId}`
+              : `https://x.com/i/status/${restId}`;
+            posted = true;
+            this._logger.log(
+              `CreateTweet API returned 200 with tweet id ${restId} — treating as posted even though the UI poll missed the toast/permalink`,
+            );
+          }
+        } catch {
+          /* body wasn't the expected JSON shape — fall through to UI signals */
+        }
+      }
+
       // SUCCESS requires a real /status/{id} permalink to return — that is the
       // only artifact we can safely surface as the post URL + tweet id. The old
       // code fell back to url:'https://x.com/home' + id:'ui-posted' whenever the
@@ -513,6 +593,55 @@ export class XCookieAdapter implements PlatformAdapter {
       // No real confirmation captured: either no toast AND no permalink, or the
       // toast fired but we could not capture a permalink. Either way we must NOT
       // report success. NETWORK class so the worker retries per existing policy.
+      //
+      // BEFORE failing, dump everything we know: X's API response (status +
+      // error message from the JSON body), the compose dialog's live state,
+      // and a screenshot to /tmp for manual inspection.
+      {
+        let apiDetail = '';
+        const capture = createTweetCaptureRef.current;
+        if (capture) {
+          let apiError = '';
+          if (capture.body) {
+            try {
+              const j = JSON.parse(capture.body) as {
+                errors?: Array<{ message?: string; code?: number }>;
+              };
+              apiError = j?.errors?.[0]?.message || '';
+            } catch {
+              /* non-JSON body */
+            }
+          }
+          apiDetail =
+            ` | X CreateTweet API responded HTTP ${capture.status}` +
+            (apiError ? ` with error: "${apiError}"` : ' (no error payload)');
+        }
+        const diag = await page
+          .evaluate(() => {
+            const editor = document.querySelector('[data-testid="tweetTextarea_0"]');
+            const alerts = Array.from(document.querySelectorAll('[role="alert"]'))
+              .map((a) => (a.textContent || '').trim())
+              .filter(Boolean);
+            return {
+              url: window.location.href,
+              editorChars: (editor?.textContent || '').length,
+              attachmentCount: document.querySelectorAll('[data-testid="attachments"]').length,
+              alerts: alerts.slice(0, 3),
+              bodyTail: (document.body?.innerText || '').slice(-300),
+            };
+          })
+          .catch(() => null);
+        this._logger.warn(
+          `X publish failed after confirmation poll — diagnostics: ${
+            diag ? JSON.stringify(diag) : 'page unavailable'
+          }${apiDetail}`,
+        );
+        try {
+          await page.screenshot({ path: `/tmp/x-publish-failure-${Date.now()}.png` });
+        } catch {
+          /* screenshot is best-effort */
+        }
+      }
       throw new PublishError(
         'NETWORK',
         toastSeen
