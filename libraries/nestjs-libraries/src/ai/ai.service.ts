@@ -94,6 +94,23 @@ function resolveGeminiTimeoutMs(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : GEMINI_TIMEOUT_MS_DEFAULT;
 }
 
+/**
+ * Max attempts per call (1 = no retry). Default 3 = initial try + 2 retries.
+ * Google's free tier regularly returns 429 (rate limit) and 503 (model
+ * overloaded — "Spikes in demand are usually temporary. Please try again
+ * later"), and a single 503 would otherwise fail the whole generate-ai-content
+ * request. Retrying with backoff absorbs that transient load.
+ */
+const GEMINI_MAX_ATTEMPTS_DEFAULT = 3;
+function resolveGeminiMaxAttempts(): number {
+  const raw = Number(process.env.GEMINI_MAX_ATTEMPTS);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : GEMINI_MAX_ATTEMPTS_DEFAULT;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
 interface GeminiTextPart {
   text: string;
 }
@@ -139,11 +156,49 @@ export class AiService {
   }
 
   /**
-   * Core Gemini call. Sends a generateContent request + returns the text
-   * response. Throws ServiceError on any failure (network, blocked prompt,
-   * empty response) so the controller maps it cleanly to HTTP 4xx/5xx.
+   * Core Gemini call with automatic retry on transient failures
+   * (429 rate-limit, 503 model-overloaded, network errors). Google's free
+   * tier regularly returns 503 ("Spikes in demand are usually temporary.
+   * Please try again later"); without retry a single 503 fails the whole
+   * generate-ai-content request. Exponential backoff: 1s, 2s, 4s, ...
    */
   private async callGemini(
+    parts: GeminiPart[],
+    opts: { temperature?: number; maxOutputTokens?: number; json?: boolean } = {},
+  ): Promise<string> {
+    const maxAttempts = resolveGeminiMaxAttempts();
+    let lastErr: ServiceError | null = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await this.callGeminiOnce(parts, opts);
+      } catch (e) {
+        if (!(e instanceof ServiceError)) throw e;
+        // Only retry transient failures: 429, 503, timeouts, and network
+        // errors. Non-retryable (404 model gone, 400 geo-block, 400 bad key,
+        // prompt blocked, empty response) surface immediately.
+        const retryable =
+          e.code === 'INTERNAL' &&
+          (/timed out|Could not reach|503|UNAVAILABLE|429|rate limit/i.test(
+            e.message,
+          ) ||
+            /high demand|temporarily|please try again/i.test(e.message));
+        if (!retryable || attempt === maxAttempts) throw e;
+        lastErr = e;
+        const backoffMs = 1000 * Math.pow(2, attempt - 1); // 1s, 2s, 4s, ...
+        await sleep(backoffMs);
+      }
+    }
+    // Unreachable — loop either returns or throws — but keep TS happy.
+    throw lastErr ?? new ServiceError('INTERNAL', 'Gemini call failed.');
+  }
+
+  /**
+   * Single Gemini attempt. Sends a generateContent request + returns the text
+   * response. Throws ServiceError on any failure (network, blocked prompt,
+   * empty response) so callGemini can decide retry vs. surface.
+   */
+  private async callGeminiOnce(
     parts: GeminiPart[],
     opts: { temperature?: number; maxOutputTokens?: number; json?: boolean } = {},
   ): Promise<string> {
@@ -223,6 +278,15 @@ export class AiService {
             `(Google AI Studio geo-restriction). Run the backend from a ` +
             `supported region, route it through a VPN/proxy, or use a ` +
             `Vertex AI key instead. Original error: ${msg}`,
+        );
+      }
+      // Transient overload / rate-limit — retryable by callGemini. Google's
+      // own message: "This model is currently experiencing high demand. Spikes
+      // in demand are usually temporary. Please try again later."
+      if (resp.status === 429 || resp.status === 503) {
+        throw new ServiceError(
+          'INTERNAL',
+          `Gemini is temporarily unavailable (HTTP ${resp.status}): ${msg}`,
         );
       }
       throw new ServiceError(
