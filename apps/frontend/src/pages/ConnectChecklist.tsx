@@ -112,7 +112,6 @@ export function ConnectChecklist() {
  const [formValues, setFormValues] = useState<Record<string, Record<string, string>>>({});
  const [errors, setErrors] = useState<Record<string, string>>({});
  const [capturingPlatform, setCapturingPlatform] = useState<string | null>(null);
- const [publishingPlatform, setPublishingPlatform] = useState<string | null>(null);
  const [publishResult, setPublishResult] = useState<Record<string, string>>({});
 
  const connectMutation = useMutation({
@@ -204,64 +203,6 @@ export function ConnectChecklist() {
  setErrors({ global: message });
  } finally {
  setCapturingPlatform(null);
- }
- }
-
- async function handleTestPublish(platform: 'TWITTER_COOKIE') {
- setPublishingPlatform(platform);
- setErrors({});
- setPublishResult({});
- try {
- const jwtToken = localStorage.getItem('netamplify_token');
- if (!jwtToken) {
- setErrors({ global: 'You must be logged in to NetAmplify.' });
- return;
- }
-
- // Use the backend Playwright-based publish endpoint.
- // This spawns a headless Chromium on the backend which has a real
- // The Tauri WebView approach (WebKitGTK) was failing because
- const endpoint = '/api/publish/twitter-cookie-web';
-
- const payload = {
- title: 'Test Post from NetAmplify',
- // Use a unique timestamp so X doesn't reject as duplicate
- body: `Hello from NetAmplify! This is a test post via Playwright (real Chrome TLS). ${new Date().toISOString()}`,
- url: 'https://github.com/marshal0004/NetAmplify',
- hashtags: ['netamplify', 'test'],
- };
-
- const resp = await fetch(endpoint, {
- method: 'POST',
- headers: {
- 'Content-Type': 'application/json',
- Authorization: `Bearer ${jwtToken}`,
- },
- body: JSON.stringify(payload),
- });
-
- if (!resp.ok) {
- const text = await resp.text();
- throw new Error(`HTTP ${resp.status}: ${text.substring(0, 300)}`);
- }
-
- const result = (await resp.json()) as {
- id: string;
- url: string;
- success: boolean;
- error?: string;
- };
-
- if (result.success) {
- setPublishResult({ [platform]: `✅ Posted! ${result.url}` });
- } else {
- setPublishResult({ [platform]: `❌ Failed: ${result.error || 'Unknown error'}` });
- }
- } catch (err) {
- const message = err instanceof Error ? err.message : String(err);
- setPublishResult({ [platform]: `❌ Error: ${message}` });
- } finally {
- setPublishingPlatform(null);
  }
  }
 
@@ -401,16 +342,6 @@ export function ConnectChecklist() {
  </div>
  {isConnected ? (
  <div className="flex gap-2">
- {conn.platform === 'TWITTER_COOKIE' && (
- <Button
- size="sm"
- onClick={() => handleTestPublish(conn.platform as 'TWITTER_COOKIE')}
- disabled={publishingPlatform !== null}
- className="bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 border-0"
- >
- {publishingPlatform === conn.platform ? 'Publishing…' : 'Test Publish'}
- </Button>
- )}
  <Button
  variant="outline"
  size="sm"
@@ -500,7 +431,7 @@ export function ConnectChecklist() {
  </div>
  )}
 
- {/* Publish result (for Test Publish on cookie platforms) */}
+ {/* Browser-login capture success result (X cookie platforms) */}
  {publishResult[conn.platform] && (
  <div className="mt-3 rounded-lg border bg-secondary p-3 text-sm">
  {publishResult[conn.platform]}
