@@ -17,12 +17,12 @@
  * class names (mobile:/tablet:/iconBreak:/maxMedia:/minCustom:/custom:),
  * following the darkMode precedent above.
  */
-@custom-variant mobile ((max-width: 1025px));
-@custom-variant tablet ((max-width: 1300px));
-@custom-variant iconBreak ((max-width: 1560px));
-@custom-variant maxMedia ((max-width: 1400px));
-@custom-variant minCustom ((min-height: 800px));
-@custom-variant custom ((max-height: 800px));
+@custom-variant mobile (@media (max-width: 1025px));
+@custom-variant tablet (@media (max-width: 1300px));
+@custom-variant iconBreak (@media (max-width: 1560px));
+@custom-variant maxMedia (@media (max-width: 1400px));
+@custom-variant minCustom (@media (min-height: 800px));
+@custom-variant custom (@media (max-height: 800px));
 
 /* Postiz theme tokens — ported verbatim from apps/frontend/src/app/colors.scss */
 :root {
