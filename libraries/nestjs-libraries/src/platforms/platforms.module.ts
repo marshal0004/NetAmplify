@@ -21,8 +21,10 @@ import { FacebookAdapter } from './facebook/facebook.adapter';
 import { InstagramAdapter } from './instagram/instagram.adapter';
 import { YouTubeAdapter } from './youtube/youtube.adapter';
 import { ThreadsAdapter } from './threads/threads.adapter';
+import { StorageModule } from '../upload/storage.module';
 
 @Module({
+  imports: [StorageModule],
   providers: [
     AdapterRegistry,
     LinkedInAdapter,

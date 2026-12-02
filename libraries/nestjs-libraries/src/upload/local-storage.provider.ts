@@ -8,8 +8,9 @@
 // This is exactly the behavior NetAmplify had before the storage abstraction;
 // it exists so the upload + media controllers can be storage-agnostic.
 
-import { readdirSync, statSync, unlinkSync, existsSync } from 'fs';
+import { readdirSync, statSync, unlinkSync, existsSync, writeFileSync } from 'fs';
 import { join, extname } from 'path';
+import { randomBytes } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import {
   IStorageProvider,
@@ -46,6 +47,24 @@ export class LocalStorageProvider implements IStorageProvider {
       filename: file.filename,
       size: file.size,
       mimeType: file.mimetype,
+    };
+  }
+
+  /**
+   * Persist a raw buffer (e.g. a sharp-padded IG image) to UPLOADS_DIR and
+   * return the relative `/uploads/<file>` URL. The IG adapter's
+   * ensurePublicMediaUrl() resolves this against PUBLIC_APP_URL so Meta's
+   * servers fetch an absolute HTTPS URL. Not user-scoped — the key is
+   * `igpad-<hex><ext>` so it does not appear in any user's listUserMedia.
+   */
+  async uploadBuffer(data: Buffer, mimeType: string, ext: string): Promise<StoredFile> {
+    const filename = `igpad-${randomBytes(12).toString('hex')}${ext}`;
+    writeFileSync(join(UPLOADS_DIR, filename), data);
+    return {
+      url: `/uploads/${filename}`,
+      filename,
+      size: data.length,
+      mimeType,
     };
   }
 

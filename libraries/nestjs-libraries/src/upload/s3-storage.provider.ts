@@ -155,6 +155,36 @@ export class S3StorageProvider implements IStorageProvider {
     };
   }
 
+  /**
+   * Persist a raw buffer (e.g. a sharp-padded IG image) to the bucket and
+   * return the public HTTPS URL Meta's servers fetch. Not user-scoped — the
+   * key is `igpad-<id><ext>` (not userId-prefixed) so it does not appear in
+   * listUserMedia.
+   */
+  async uploadBuffer(data: Buffer, mimeType: string, ext: string): Promise<StoredFile> {
+    const key = `igpad-${makeId(12)}${ext}`;
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: data,
+          ContentType: mimeType,
+        }),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error(`S3 PutObject(buffer) failed for key ${key}: ${msg}`);
+      throw new Error(`Failed to upload media buffer to S3 storage: ${msg}`);
+    }
+    return {
+      url: `${this.publicUrl}/${key}`,
+      filename: key,
+      size: data.length,
+      mimeType,
+    };
+  }
+
   async listUserMedia(userId: string): Promise<MediaListItem[]> {
     const items: MediaListItem[] = [];
     let continuationToken: string | undefined;

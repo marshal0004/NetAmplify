@@ -65,6 +65,19 @@ export interface IStorageProvider {
 
   /** true for cloud providers (s3), false for local disk. */
   isCloud(): boolean;
+
+  /**
+   * Persist a raw in-memory buffer (NOT a multer file) and return its public
+   * URL + storage key. Used by platform adapters that transform media before
+   * publishing — e.g. the Instagram adapter letterbox-pads an out-of-ratio
+   * image with sharp, then re-uploads the padded JPEG so Meta's servers can
+   * fetch a valid-aspect-ratio URL.
+   *
+   * Not user-scoped (unlike uploadFile): the buffer is a transient derivative
+   * of an already-user-owned file, so the generated key is not userId-prefixed
+   * and the result is not returned by listUserMedia.
+   */
+  uploadBuffer(data: Buffer, mimeType: string, ext: string): Promise<StoredFile>;
 }
 
 /** NestJS DI token for the storage provider. */
