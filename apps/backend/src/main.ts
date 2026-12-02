@@ -31,20 +31,23 @@ import { ConfigurationChecker } from '@netamplify/helpers/configuration/configur
 async function start() {
   const app = await NestFactory.create(AppModule, {
     rawBody: true,
-    cors: {
-      ...(!process.env.NOT_SECURED ? { credentials: true } : {}),
-      allowedHeaders: ['Content-Type', 'Authorization', 'auth'],
-      exposedHeaders: [
-        'reload',
-        'onboarding',
-        'activate',
-        ...(process.env.NOT_SECURED ? ['auth'] : []),
-      ],
-      origin: [
-        process.env.FRONTEND_URL,
-        ...(process.env.MAIN_URL ? [process.env.MAIN_URL] : []),
-      ],
-    },
+   cors: {
+  ...(!process.env.NOT_SECURED ? { credentials: true } : {}),
+  allowedHeaders: ['Content-Type', 'Authorization', 'auth'],
+  exposedHeaders: [
+    'reload',
+    'onboarding',
+    'activate',
+    ...(process.env.NOT_SECURED ? ['auth'] : []),
+  ],
+  origin: [
+    process.env.FRONTEND_URL,
+    ...(process.env.MAIN_URL ? [process.env.MAIN_URL] : []),
+    ...(process.env.PUBLIC_APP_URL ? [process.env.PUBLIC_APP_URL] : []),
+    // any ngrok session, since ngrok-free rotates the subdomain on every restart
+    /\.ngrok(-free)?\.(dev|app)$/i,
+  ].filter(Boolean),
+},
   });
 
   // Trust the first proxy hop so req.protocol / req.get('host') honor
