@@ -53,6 +53,7 @@ export class PostCardRepository {
       repoUrl?: string;
       liveUrl?: string;
       imageUrl?: string;
+      mediaUrls: string[];
     }
   ): Promise<PostCard> {
     return this._prisma.postCard.create({
@@ -71,6 +72,7 @@ export class PostCardRepository {
       repoUrl: string | null;
       liveUrl: string | null;
       imageUrl: string | null;
+      mediaUrls: string[];
     }>
   ): Promise<PostCard | null> {
     // findFirst with userId scoping ensures ownership; throws NotFoundError if not owner

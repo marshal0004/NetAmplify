@@ -38,6 +38,7 @@ function makeMockRepo() {
         repoUrl: data.repoUrl ?? null,
         liveUrl: data.liveUrl ?? null,
         imageUrl: data.imageUrl ?? null,
+        mediaUrls: data.mediaUrls ?? [],
         createdAt: now,
         updatedAt: now,
       };
@@ -104,10 +105,20 @@ describe('PostCardService', () => {
       ).rejects.toThrow(ServiceError);
     });
 
-    it('rejects invalid input (empty techStack)', async () => {
-      await expect(
-        service.create('user-1', { ...validPostCardInput, techStack: [] })
-      ).rejects.toThrow(ServiceError);
+    it('creates with an empty techStack (composer rework: tags optional)', async () => {
+      const result = await service.create('user-1', {
+        ...validPostCardInput,
+        techStack: [],
+      });
+      expect(result.techStack).toEqual([]);
+    });
+
+    it('persists mediaUrls (composer media strip)', async () => {
+      const result = await service.create('user-1', {
+        ...validPostCardInput,
+        mediaUrls: ['/uploads/a.jpg', '/uploads/b.mp4'],
+      });
+      expect(result.mediaUrls).toEqual(['/uploads/a.jpg', '/uploads/b.mp4']);
     });
 
     it('rejects too-long title (>120 chars)', async () => {

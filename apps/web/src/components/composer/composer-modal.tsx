@@ -9,9 +9,13 @@
 // NetAmplify's PostCard + publish contract (see ADAPTATIONS.md "M5"):
 //   - the postiz launch store (zustand) → this component's React state; the
 //     editor, char counts and previews all receive props
-//   - post fields: title/summary/description (TipTap)/techStack/repoUrl/
-//     liveUrl/imageUrl — the PostCard model; description is the single
-//     "post" (no postiz threads/comments/delays/repeater/tags/sets)
+//   - post fields: title/summary/description (TipTap) + a media strip
+//     (upload images/videos, postflare MediaStrip pattern — no library
+//     picker); description is the single "post" (no postiz
+//     threads/comments/delays/repeater/tags/sets). The PostCard model's
+//     techStack/repoUrl/liveUrl/imageUrl fields stay in the DB (old cards
+//     keep their data) but are no longer edited here — the composer
+//     rework removed them from the form per the product decision.
 //   - per-platform picker: connected platforms ONLY (api.connections.list,
 //     the 10 in lib/platforms, X merged to one TWITTER_COOKIE-preferred row)
 //   - scheduling: postiz's DatePicker → a native datetime-local input in a
@@ -45,8 +49,9 @@ import {
 } from '@/lib/platforms';
 import { PlatformIcon, isBrandMark } from '@/components/PlatformIcon';
 import { Input } from '@/components/ui/input';
-import { CrossIcon, PlusIcon } from '@/components/ui/icons';
+import { CrossIcon } from '@/components/ui/icons';
 import { Editor } from './editor';
+import { MediaStrip } from './media.strip';
 import type { CharIntegration } from './information.component';
 import {
   ShowAllProviders,
@@ -121,13 +126,10 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
   const [title, setTitle] = useState(postCard?.title || '');
   const [summary, setSummary] = useState(postCard?.summary || '');
   const [description, setDescription] = useState(postCard?.description || '');
-  const [techStack, setTechStack] = useState<string[]>(
-    postCard?.techStack || []
-  );
-  const [techInput, setTechInput] = useState('');
-  const [repoUrl, setRepoUrl] = useState(postCard?.repoUrl || '');
-  const [liveUrl, setLiveUrl] = useState(postCard?.liveUrl || '');
-  const [imageUrl, setImageUrl] = useState(postCard?.imageUrl || '');
+  // the post's media (old cards: imageUrl was the single-item field — fold
+  // it into the strip so legacy covers keep showing; mediaUrls is the array
+  // the publish worker sends to every platform adapter)
+  const [mediaUrls, setMediaUrls] = useState<string[]>([]);
   const [scheduledAtLocal, setScheduledAtLocal] = useState(
     toLocalInput(scheduledAt, date)
   );
@@ -145,11 +147,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
     setTitle(postCard?.title || '');
     setSummary(postCard?.summary || '');
     setDescription(toHtml(postCard?.description || ''));
-    setTechStack(postCard?.techStack || []);
-    setTechInput('');
-    setRepoUrl(postCard?.repoUrl || '');
-    setLiveUrl(postCard?.liveUrl || '');
-    setImageUrl(postCard?.imageUrl || '');
+    setMediaUrls(
+      Array.from(
+        new Set(
+          [postCard?.imageUrl || '', ...(postCard?.mediaUrls || [])].filter(
+            Boolean
+          )
+        )
+      )
+    );
     setScheduledAtLocal(toLocalInput(scheduledAt, date));
     setSelected([]);
     setCurrent('global');
@@ -234,12 +240,10 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
   }, []);
 
   // ---- preview value (title + description + media) ------------------------
-  const media = useMemo(() => {
-    const urls = [imageUrl, ...(postCard?.mediaUrls || [])].filter(
-      Boolean
-    ) as string[];
-    return urls.map((path, i) => ({ path, id: `${path}-${i}` }));
-  }, [imageUrl, postCard?.mediaUrls]);
+  const media = useMemo(
+    () => mediaUrls.map((path, i) => ({ path, id: `${path}-${i}` })),
+    [mediaUrls]
+  );
 
   const value = useMemo(
     () => [
@@ -261,19 +265,14 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
 
   const isPicture = media.length > 0;
 
-  // ---- tech chips ----------------------------------------------------------
-  const addTech = useCallback(() => {
-    const v = techInput.trim();
-    if (!v) return;
-    setTechStack((prev) =>
-      prev.includes(v) || prev.length >= 10 ? prev : [...prev, v]
-    );
-    setTechInput('');
-  }, [techInput]);
-
-  const removeTech = useCallback((v: string) => {
-    setTechStack((prev) => prev.filter((p) => p !== v));
-  }, []);
+  // ---- media upload (single-file passthrough to the api) ------------------
+  const uploadFile = useCallback(
+    async (file: File) => {
+      if (!token) throw new Error('Not authenticated');
+      return api.upload.uploadFile(token, file);
+    },
+    [token]
+  );
 
   // ---- publish -------------------------------------------------------------
   const validate = useCallback(
@@ -286,8 +285,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
         return 'Description is required';
       if (descriptionText.length > 5000)
         return 'Description must be ≤5000 chars';
-      if (!techStack.length)
-        return 'At least one tech tag is required';
       if (!selected.length)
         return 'Check the circles above — pick at least one platform';
       if (mode === 'schedule') {
@@ -297,7 +294,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
       }
       return null;
     },
-    [title, summary, descriptionText, isPicture, techStack, selected, scheduledAtLocal]
+    [title, summary, descriptionText, isPicture, selected, scheduledAtLocal]
   );
 
   const publish = useCallback(
@@ -317,10 +314,11 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
           summary: summary.trim(),
           description:
             description || `<p>${descriptionText.replace(/\n/g, '</p><p>')}</p>`,
-          techStack,
-          ...(repoUrl ? { repoUrl } : {}),
-          ...(liveUrl ? { liveUrl } : {}),
-          ...(imageUrl ? { imageUrl } : {}),
+          // techStack is intentionally NOT sent: the field is gone from the
+          // form; omitting keeps an edited card's existing tags (PATCH partial)
+          // and the create schema defaults a new card to []
+          ...(mediaUrls[0] ? { imageUrl: mediaUrls[0] } : {}),
+          mediaUrls,
         };
 
         // the composer CREATES the PostCard first, then publishes it; an
@@ -365,10 +363,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
       summary,
       description,
       descriptionText,
-      techStack,
-      repoUrl,
-      liveUrl,
-      imageUrl,
+      mediaUrls,
       postCard,
       platformRows,
       selected,
@@ -381,7 +376,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
   // ---- close guards (postiz askClose → confirm) ----------------------------
   const askClose = useCallback(() => {
     if (
-      (title || summary || description || selected.length) &&
+      (title || summary || description || mediaUrls.length || selected.length) &&
       !window.confirm(
         'Are you sure you want to close this modal? (all data will be lost)'
       )
@@ -389,7 +384,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
       return;
     }
     onClose();
-  }, [title, summary, description, selected, onClose]);
+  }, [title, summary, description, mediaUrls, selected, onClose]);
 
   // Escape closes (the M4 drawer pattern)
   useEffect(() => {
@@ -418,6 +413,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
     title ||
     summary ||
     descriptionText ||
+    mediaUrls.length ||
     selected.length
   );
 
@@ -577,70 +573,14 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
                   />
                 </div>
 
-                {/* tech stack chips */}
-                <div className="flex flex-col gap-[4px]">
-                  <FieldLabel>Tech stack</FieldLabel>
-                  <div className="flex flex-wrap gap-[6px]">
-                    {techStack.map((tech) => (
-                      <div
-                        key={tech}
-                        className="flex items-center gap-[6px] rounded-[6px] bg-newColColor px-[8px] py-[4px] text-[13px] font-[500]"
-                      >
-                        {tech}
-                        <div
-                          onClick={() => removeTech(tech)}
-                          className="cursor-pointer text-textItemBlur hover:text-[#FF3F3F]"
-                          title={`Remove ${tech}`}
-                        >
-                          <CrossIcon size={10} />
-                        </div>
-                      </div>
-                    ))}
-                    <div className="flex items-center gap-[6px]">
-                      <input
-                        value={techInput}
-                        onChange={(e) => setTechInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            addTech();
-                          }
-                        }}
-                        placeholder="Add tech (Enter)"
-                        className="w-[140px] min-h-[32px] px-[10px] py-[4px] rounded-[6px] border border-newTableBorder bg-newBgColorInner text-[13px] text-newTextColor placeholder:text-textItemBlur focus:outline-none focus:border-btnPrimary"
-                      />
-                      <button
-                        type="button"
-                        onClick={addTech}
-                        aria-label="Add tech tag"
-                        className="flex w-[32px] h-[32px] items-center justify-center rounded-[6px] bg-btnSimple cursor-pointer hover:bg-btnPrimary hover:text-white"
-                      >
-                        <PlusIcon size={14} />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid gap-[12px] md:grid-cols-3 mobile:grid-cols-1">
-                  <Input
-                    label="Repo URL"
-                    value={repoUrl}
-                    placeholder="https://github.com/…"
-                    onChange={(e) => setRepoUrl(e.target.value)}
-                  />
-                  <Input
-                    label="Live URL"
-                    value={liveUrl}
-                    placeholder="https://…"
-                    onChange={(e) => setLiveUrl(e.target.value)}
-                  />
-                  <Input
-                    label="Cover image URL"
-                    value={imageUrl}
-                    placeholder="https://…/cover.png"
-                    onChange={(e) => setImageUrl(e.target.value)}
-                  />
-                </div>
+                {/* media strip (postflare pattern: upload / drop / paste,
+                    thumbnails with remove + reorder, images AND videos) */}
+                <MediaStrip
+                  mediaUrls={mediaUrls}
+                  onChange={setMediaUrls}
+                  uploadFile={uploadFile}
+                  disabled={loading}
+                />
 
                 {/* inline error banner (postiz toaster → inline, M3 precedent) */}
                 {error && (

@@ -254,10 +254,11 @@ export const api = {
         title: string;
         summary: string;
         description: string;
-        techStack: string[];
+        techStack?: string[];
         repoUrl?: string;
         liveUrl?: string;
         imageUrl?: string;
+        mediaUrls?: string[];
       },
     ) =>
       apiFetch<PostCard>('/api/postcards', {
@@ -275,6 +276,7 @@ export const api = {
         repoUrl: string | null;
         liveUrl: string | null;
         imageUrl: string | null;
+        mediaUrls: string[];
       }>,
     ) =>
       apiFetch<PostCard>(`/api/postcards/${id}`, {
@@ -289,6 +291,42 @@ export const api = {
         {},
         token,
       ),
+  },
+  upload: {
+    /** Upload a single image/video to POST /api/upload (multipart).
+     *
+     * Raw fetch (NOT apiFetch): FormData must NOT get a Content-Type header —
+     * the browser sets multipart/form-data + boundary itself, and apiFetch
+     * would force application/json.
+     *
+     * Mirrors the Vite app's PostCardComposer upload (same endpoint, same
+     * Bearer auth). Allowed: .jpg .jpeg .png .gif .webp .mp4, ≤50MB
+     * (upload.controller ALLOWED_EXTENSIONS / MAX_FILE_SIZE). */
+    uploadFile: async (
+      token: string,
+      file: File,
+    ): Promise<{ url: string; filename: string; size: number; mimeType: string }> => {
+      const formData = new FormData();
+      formData.append('file', file);
+      const resp = await fetch(`${BACKEND_URL}/api/upload`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      if (!resp.ok) {
+        let message = resp.statusText;
+        let code: string | undefined;
+        try {
+          const body = await resp.json();
+          message = body?.error?.message || body?.message || message;
+          code = body?.error?.code;
+        } catch {
+          /* non-JSON error body — keep statusText */
+        }
+        throw new ApiError(resp.status, message, code);
+      }
+      return resp.json();
+    },
   },
   publish: {
     /** X cookie-mode test publish via the Playwright endpoint. */

@@ -138,10 +138,14 @@ export const POSTCARD_CREATE_SCHEMA = z.object({
     .string()
     .min(1, 'Description is required')
     .max(5000, 'Description must be ≤5000 chars'),
+  // Optional since the composer rework removed the Tech stack field:
+  // min(1) blocked publishing without tags. Empty array is valid — the
+  // format engines already guard (wordpress: techStack.length > 0,
+  // toHashtags returns [] for []). Existing cards keep their tags.
   techStack: z
     .array(z.string().min(1).max(50))
-    .min(1, 'At least one tech tag is required')
-    .max(10, 'Maximum 10 tech tags allowed'),
+    .max(10, 'Maximum 10 tech tags allowed')
+    .default([]),
   repoUrl: URL_SCHEMA,
   liveUrl: URL_SCHEMA,
   // imageUrl accepts relative paths (/uploads/...) — see MEDIA_URL_SCHEMA.

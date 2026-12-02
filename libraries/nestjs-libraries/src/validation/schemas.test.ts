@@ -309,11 +309,20 @@ describe('POSTCARD_CREATE_SCHEMA', () => {
     ).toBe(false);
   });
 
-  it('rejects an empty techStack array', () => {
+  it('accepts an empty techStack array (composer rework: tags optional)', () => {
     expect(
       POSTCARD_CREATE_SCHEMA.safeParse({ ...validPostCard, techStack: [] })
         .success
-    ).toBe(false);
+    ).toBe(true);
+  });
+
+  it('defaults techStack to [] when omitted', () => {
+    const { techStack: _omitted, ...withoutTech } = validPostCard;
+    const parsed = POSTCARD_CREATE_SCHEMA.safeParse(withoutTech);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.techStack).toEqual([]);
+    }
   });
 
   it('rejects > 10 techStack tags', () => {

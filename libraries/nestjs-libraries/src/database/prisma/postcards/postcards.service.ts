@@ -29,6 +29,7 @@ export interface PostCardView {
   repoUrl: string | null;
   liveUrl: string | null;
   imageUrl: string | null;
+  mediaUrls: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -43,6 +44,7 @@ function toView(card: PostCard): PostCardView {
     repoUrl: card.repoUrl,
     liveUrl: card.liveUrl,
     imageUrl: card.imageUrl,
+    mediaUrls: card.mediaUrls,
     createdAt: card.createdAt.toISOString(),
     updatedAt: card.updatedAt.toISOString(),
   };
@@ -98,6 +100,7 @@ export class PostCardService {
       repoUrl: input.repoUrl || undefined,
       liveUrl: input.liveUrl || undefined,
       imageUrl: input.imageUrl || undefined,
+      mediaUrls: input.mediaUrls,
     });
     return toView(card);
   }
@@ -116,6 +119,7 @@ export class PostCardService {
       repoUrl: input.repoUrl === undefined ? undefined : (input.repoUrl || null),
       liveUrl: input.liveUrl === undefined ? undefined : (input.liveUrl || null),
       imageUrl: input.imageUrl === undefined ? undefined : (input.imageUrl || null),
+      mediaUrls: input.mediaUrls,
     });
     if (!card) {
       throw new ServiceError('NOT_FOUND', `PostCard ${id} not found`);

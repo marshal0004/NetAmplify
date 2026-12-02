@@ -48,11 +48,11 @@ describe('Integration: PostCards', () => {
       expect(res.body.error.code).toBe('VALIDATION_ERROR');
     });
 
-    it('returns 400 on empty techStack', async () => {
+    it('returns 201 on empty techStack (composer rework: tags optional)', async () => {
       const res = await test.request.post('/api/postcards')
         .set('Authorization', `Bearer ${token}`)
         .send({ title: 'T', summary: 'S', description: 'D', techStack: [] });
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(201);
     });
 
     it('returns 400 on >10 techStack tags', async () => {
