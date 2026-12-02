@@ -544,8 +544,9 @@ export class XCookieAdapter implements PlatformAdapter {
               `CreateTweet API returned 200 with tweet id ${restId} — treating as posted even though the UI poll missed the toast/permalink`,
             );
           }
-        } catch {
-          /* body wasn't the expected JSON shape — fall through to UI signals */
+          } catch {
+            /* body wasn't the expected JSON shape — fall through to UI signals */
+          }
         }
       }
 
