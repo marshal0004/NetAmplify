@@ -203,3 +203,22 @@ Suite after the fixes: 605/605 passing (604 baseline + 1 new fallback case).
 Every fix re-verified live: scheduledAt persisted in Postgres, devto connect
 returns "Dev.to API key is invalid — regenerate from dev.to/settings/extensions",
 login still returns the generic no-enumeration message.
+
+## Landing page → apps/web (post-d440e71 fix-up)
+
+- `apps/frontend/src/pages/Landing.tsx` (441 lines) + `landing.css` (357 lines)
+  ported VERBATIM into apps/web (component → src/components/views/landing.tsx,
+  CSS → src/landing.css) after the user reported the landing was missing from
+  the new app. Diff vs original is ONLY: 'use client', react-router-dom
+  <Link to> → next/link <Link href>, import path, header comment.
+- `src/app/page.tsx`: was a bare redirect (→ /login | /dashboard); now renders
+  <Landing /> for anonymous visitors, redirects authenticated users to
+  /dashboard. (Old Vite app always showed the landing; we keep the public
+  page identical and only add the logged-in convenience redirect.)
+- `layout.tsx`: added `data-scroll-behavior="smooth"` on <html> — the
+  documented Next fix for the warning emitted by the landing's global
+  `html {scroll-behavior:smooth}` rule.
+- Verified: / renders 200 with hero "Post once. Get seen everywhere.", the
+  orbital stage, bento/steps/platforms/CTA sections; Sign in → /login and
+  Get started → /signup navigate correctly (agent-browser); zero console
+  errors. Platform surface = the same 8 approved platforms as the original.

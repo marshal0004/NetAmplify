@@ -21,7 +21,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const themeClass = mode === 'light' ? 'light' : 'dark';
 
   return (
-    <html lang="en">
+    <html lang="en" data-scroll-behavior="smooth">
       <body className={clsx(themeClass, 'text-primary !bg-primary min-h-screen')}>
         <ThemeProvider>{children}</ThemeProvider>
       </body>
