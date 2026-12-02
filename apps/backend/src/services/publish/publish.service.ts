@@ -127,7 +127,17 @@ export class PublishService {
 
     for (const p of input.platforms) {
       const platform = p.platform;
-      const options = p.options as Record<string, unknown> | undefined;
+      // Merge the per-platform publish options with the AI-generated copy
+      // (Dialog #1 → generate-ai-content). The worker reads
+      // options.aiContent.{body,tags} and overrides formatted.body/hashtags
+      // when present, so each PostTarget publishes its OWN AI copy.
+      const aiContent = p.aiContent as
+        | { body: string; tags?: string[] }
+        | undefined;
+      const options: Record<string, unknown> = {
+        ...(p.options as Record<string, unknown> | undefined),
+        ...(aiContent ? { aiContent } : {}),
+      };
 
       // Check connection
       const conn = await this._connections.findByPlatform(userId, platform);

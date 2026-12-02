@@ -196,7 +196,27 @@ export class PublishWorker implements OnModuleInit, OnModuleDestroy {
       // undefined until the DB column exists (after `prisma-db-push`).
       mediaUrls: (postCard as { mediaUrls?: string[] }).mediaUrls ?? undefined,
     };
-    const formatted = formatForPlatform(platform, formatInput, null, (target.options ?? {}) as Record<string, unknown>);
+    const targetOptions = (target.options ?? {}) as Record<string, unknown>;
+    const formatted = formatForPlatform(platform, formatInput, null, targetOptions);
+
+    // 5.1 AI per-platform override (Dialog #1 → generate-ai-content).
+    // When the user chose "Generate unique content per platform", each
+    // PostTarget carries its own { body, tags } in options.aiContent. Apply
+    // it AFTER the format engine so the AI copy REPLACES the shared
+    // title/summary/description body, while keeping the format engine's
+    // url / options / media wiring intact. hashtags come from the AI tags
+    // (bare tokens, no '#'); the adapters join them with the platform prefix.
+    const aiContent = targetOptions.aiContent as
+      | { body?: string; tags?: string[] }
+      | undefined;
+    if (aiContent && typeof aiContent.body === 'string' && aiContent.body.trim()) {
+      formatted.body = aiContent.body;
+      if (Array.isArray(aiContent.tags)) {
+        formatted.hashtags = aiContent.tags
+          .map((t) => String(t).trim().replace(/^#/, ''))
+          .filter(Boolean);
+      }
+    }
 
     // 6. Call adapter.publish()
     const adapter = this._adapters.get(platform);

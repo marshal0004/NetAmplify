@@ -233,3 +233,29 @@ export const ChevronUpIcon: FC<IconProps> = ({
     />
   </svg>
 );
+
+// SparkleIcon — the AI affordance mark (Dialog #1 + the generate button).
+export const SparkleIcon: FC<IconProps> = ({
+  size = 20,
+  className,
+  ...props
+}) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    className={className}
+    {...props}
+  >
+    <path
+      d="M12 3l1.6 4.8L18 9.4l-4.4 1.6L12 15.8l-1.6-4.8L6 9.4l4.4-1.6L12 3z"
+      fill="currentColor"
+    />
+    <path
+      d="M19 14l.7 2.1L22 16.8l-2.3.7L19 19.6l-.7-2.1L16 16.8l2.3-.7L19 14z"
+      fill="currentColor"
+    />
+  </svg>
+);

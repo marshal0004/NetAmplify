@@ -40,7 +40,7 @@ import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import dayjs, { type Dayjs } from 'dayjs';
 import useSWR from 'swr';
-import { api, type Connection, type PostCard } from '@/lib/api';
+import { api, type Connection, type PostCard, type AiContentMap } from '@/lib/api';
 import { getTokenCookie } from '@/lib/auth';
 import {
   PLATFORMS,
@@ -57,6 +57,12 @@ import {
   ShowAllProviders,
 } from './previews/show.all.providers';
 import type { ComposerIntegration } from './previews/integration.context';
+import { AiContentDialog } from './ai-content-dialog';
+import { ScheduleDialog } from './schedule-dialog';
+import {
+  VerticalStackPreview,
+  type PerPlatformContent,
+} from './vertical-stack-preview';
 import { stripHtmlValidation } from '@/lib/strip-html.validation';
 
 // postiz makeId (libraries/nestjs-libraries/src/services/make.is.ts) — the
@@ -220,9 +226,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
   // it into the strip so legacy covers keep showing; mediaUrls is the array
   // the publish worker sends to every platform adapter)
   const [mediaUrls, setMediaUrls] = useState<string[]>([]);
-  const [scheduledAtLocal, setScheduledAtLocal] = useState(
-    toLocalInput(scheduledAt, date)
-  );
   // selected connection ids
   const [selected, setSelected] = useState<string[]>([]);
   // the preview in view ('global' or a connection id)
@@ -230,6 +233,23 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
   const [mobileTab, setMobileTab] = useState<'edit' | 'preview'>('edit');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // ---- publish flow state (Dialog #1 → vertical stack → Dialog #2) --------
+
+  // The PostCard id once it's been created/updated (the dialogs need it to
+  // call generate-ai-content / suggest-schedule). Null until validation passes
+  // + the card is saved.
+  const [flowPostCardId, setFlowPostCardId] = useState<string | null>(null);
+  // Dialog #1 (AI per-platform vs same content) visibility.
+  const [aiDialogOpen, setAiDialogOpen] = useState(false);
+  // Per-platform AI content, keyed by ComposerIntegration.id. Populated by
+  // Dialog #1's 'ai' choice. When non-empty, the preview switches from the
+  // old morphing card to the vertical stack.
+  const [aiContent, setAiContent] = useState<
+    Record<string, PerPlatformContent>
+  >({});
+  // Dialog #2 (scheduling) visibility.
+  const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
 
   // reset when the modal (re)opens with another card
   useEffect(() => {
@@ -246,11 +266,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
         )
       )
     );
-    setScheduledAtLocal(toLocalInput(scheduledAt, date));
     setSelected([]);
     setCurrent('global');
     setMobileTab('edit');
     setError(null);
+    // reset the publish flow (Dialog #1 / vertical stack / Dialog #2)
+    setFlowPostCardId(null);
+    setAiDialogOpen(false);
+    setAiContent({});
+    setScheduleDialogOpen(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -364,9 +388,23 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
     [token]
   );
 
-  // ---- publish -------------------------------------------------------------
-  const validate = useCallback(
-    (mode: 'now' | 'schedule'): string | null => {
+  // ---- publish flow -------------------------------------------------------
+  //
+  // The publish button no longer fans out immediately. The new flow is:
+  //   1. validate()
+  //   2. save the PostCard (create or update) — the AI endpoints need its id
+  //   3. open Dialog #1 (AI per-platform vs same content)
+  //   4. Dialog #1 'ai'  → generate-ai-content → fill the vertical stack
+  //      Dialog #1 'same' → skip AI, keep the shared content
+  //   5. user reviews/edits the vertical stack (or skips straight through)
+  //   6. open Dialog #2 (AI time / Schedule yourself / Publish now)
+  //   7. fan out the publish with per-platform aiContent overrides
+  //
+  // The old "Publish Now" + "Schedule" buttons both START this flow; the
+  // actual now-vs-schedule decision now lives in Dialog #2.
+
+  const validatePublish = useCallback(
+    (): string | null => {
       if (!title.trim()) return 'Title is required';
       if (title.length > 120) return 'Title must be ≤120 chars';
       if (!summary.trim()) return 'Summary is required';
@@ -377,19 +415,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
         return 'Description must be ≤5000 chars';
       if (!selected.length)
         return 'Check the circles above — pick at least one platform';
-      if (mode === 'schedule') {
-        if (!scheduledAtLocal) return 'Pick a date to schedule';
-        if (dayjs(scheduledAtLocal).isBefore(dayjs()))
-          return 'The schedule date already passed';
-      }
       return null;
     },
-    [title, summary, descriptionText, isPicture, selected, scheduledAtLocal]
+    [title, summary, descriptionText, isPicture, selected]
   );
 
-  const publish = useCallback(
-    async (mode: 'now' | 'schedule') => {
-      const validationError = validate(mode);
+  /** Save the PostCard (create or update) + open Dialog #1. */
+  const startPublish = useCallback(
+    async () => {
+      const validationError = validatePublish();
       if (validationError) {
         setError(validationError);
         return;
@@ -404,52 +438,110 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
           summary: summary.trim(),
           description:
             description || `<p>${descriptionText.replace(/\n/g, '</p><p>')}</p>`,
-          // techStack is intentionally NOT sent: the field is gone from the
-          // form; omitting keeps an edited card's existing tags (PATCH partial)
-          // and the create schema defaults a new card to []
           ...(mediaUrls[0] ? { imageUrl: mediaUrls[0] } : {}),
           mediaUrls,
         };
 
-        const doPublish = async () => {
-          // the composer CREATES the PostCard first, then publishes it; an
-          // edit reuses the existing card
-          let cardId = postCard?.id;
-          if (cardId) {
-            await api.postcards.update(token, cardId, data);
-          } else {
-            const card = await api.postcards.create(
-              token,
-              data as Parameters<typeof api.postcards.create>[1]
-            );
-            cardId = card.id;
-          }
-
-          const platforms = platformRows
-            .filter((c) => selected.includes(c.id))
-            .map((c) => ({ platform: c.platform }));
-
-          return api.publish.publish(
+        let cardId = postCard?.id;
+        if (cardId) {
+          await api.postcards.update(token, cardId, data);
+        } else {
+          const card = await api.postcards.create(
             token,
-            cardId!,
+            data as Parameters<typeof api.postcards.create>[1]
+          );
+          cardId = card.id;
+        }
+
+        setFlowPostCardId(cardId);
+        setAiDialogOpen(true);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not save post');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [
+      token,
+      validatePublish,
+      title,
+      summary,
+      description,
+      descriptionText,
+      mediaUrls,
+      postCard,
+    ]
+  );
+
+  /** Dialog #1 chose AI per-platform: content map is in, show the vertical
+   *  stack (the user reviews/edits there), then open Dialog #2. */
+  const handleAiChoice = useCallback(
+    (choice: 'ai' | 'same', content: AiContentMap | null) => {
+      setAiDialogOpen(false);
+      if (choice === 'ai' && content) {
+        // Map the AI content (keyed by platform enum) onto the selected
+        // integrations (keyed by connection id). The vertical stack is keyed
+        // by integration id so each card edits its own copy.
+        const next: Record<string, PerPlatformContent> = {};
+        for (const integ of selectedIntegrations) {
+          const platformEnum = platformRows.find(
+            (c) => c.id === integ.id,
+          )?.platform;
+          if (!platformEnum) continue;
+          const c = content[platformEnum];
+          if (c) next[integ.id] = { body: c.body, tags: c.tags };
+        }
+        setAiContent(next);
+        // The preview now shows the vertical stack. Switch to the preview tab
+        // on mobile so the user sees the AI cards.
+        setMobileTab('preview');
+      }
+      // Either way, proceed to Dialog #2 (scheduling).
+      setScheduleDialogOpen(true);
+    },
+    [selectedIntegrations, platformRows],
+  );
+
+  /** Dialog #2 confirmed: fan out the publish with per-platform aiContent. */
+  const handleScheduleConfirm = useCallback(
+    async (mode: 'ai' | 'manual' | 'now', scheduledAt?: string) => {
+      if (!token || !flowPostCardId) return;
+      setScheduleDialogOpen(false);
+      setLoading(true);
+      setError(null);
+      try {
+        const platforms = platformRows
+          .filter((c) => selected.includes(c.id))
+          .map((c) => {
+            const integId = c.id;
+            const ai = aiContent[integId];
+            return {
+              platform: c.platform,
+              // Only attach aiContent when the user chose AI per-platform +
+              // this platform got a generated copy. The worker uses it to
+              // override the shared description for this target.
+              ...(ai && ai.body.trim()
+                ? {
+                    aiContent: {
+                      body: ai.body,
+                      ...(ai.tags.length ? { tags: ai.tags } : {}),
+                    },
+                  }
+                : {}),
+            };
+          });
+
+        const [published] = await Promise.all([
+          api.publish.publish(
+            token,
+            flowPostCardId,
             platforms,
             makeId(32),
-            mode === 'schedule'
-              ? dayjs(scheduledAtLocal).toISOString()
-              : undefined
-          );
-        };
+            scheduledAt,
+          ),
+          sleep(900),
+        ]);
 
-        // Keep the "Publishing your post…" loader on screen for at least a
-        // beat — the create+publish calls are fast on a local backend and the
-        // overlay shouldn't flash off. The publish result is what opens the
-        // shared PostDrawer (live per-platform status), via onPublished.
-        const [published] = await Promise.all([doPublish(), sleep(900)]);
-
-        // Hand the new post id to the caller: the calendar/compose views open
-        // the shared PostDrawer (usePostDrawer().openPost) and refresh; the
-        // PostDrawer's own edit copy (embeddedInDrawer) just mutates the open
-        // drawer. The composer no longer navigates to /publish/{id}.
         onPublished?.(published.post.id);
         if (!embeddedInDrawer) {
           onClose();
@@ -462,21 +554,18 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
     },
     [
       token,
-      validate,
-      title,
-      summary,
-      description,
-      descriptionText,
-      mediaUrls,
-      postCard,
+      flowPostCardId,
       platformRows,
       selected,
-      scheduledAtLocal,
+      aiContent,
       onPublished,
       onClose,
       embeddedInDrawer,
     ]
   );
+
+  // keep the old publish() name as an alias so the buttons below stay simple
+  const publish = startPublish;
 
   // ---- close guards (postiz askClose → confirm) ----------------------------
   const askClose = useCallback(() => {
@@ -522,12 +611,18 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
     selected.length
   );
 
-  const scheduleLabel = scheduledAtLocal
-    ? `Schedule · ${dayjs(scheduledAtLocal).format('MMM D, YYYY h:mm A')}`
-    : 'Schedule';
-
   const charIntegrations: CharIntegration[] = selectedIntegrations.map(
     (p) => ({ id: p.id, name: p.name, identifier: p.identifier })
+  );
+
+  // The platform ENUM values for the selected connections (in the same order
+  // as selectedIntegrations) — passed to the AI endpoints.
+  const selectedPlatformEnums = useMemo(
+    () =>
+      platformRows
+        .filter((c) => selected.includes(c.id))
+        .map((c) => c.platform),
+    [platformRows, selected],
   );
 
   const content = (
@@ -716,14 +811,40 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
             </div>
             <div className="flex-1 relative">
               <div className="absolute mobile:static top-0 p-[20px] pe-[8px] mobile:p-[16px] left-0 w-full h-full mobile:h-auto overflow-x-hidden overflow-y-scroll mobile:overflow-y-visible scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner">
-                <ShowAllProviders
-                  selectedIntegrations={selectedIntegrations}
-                  current={current}
-                  setCurrent={setCurrent}
-                  chars={chars}
-                  title={title}
-                  value={value}
-                />
+                {/* When AI per-platform content exists, switch from the
+                    morphing single-card preview to the vertical stack of N
+                    editable cards (one per selected platform). Otherwise keep
+                    the original live preview tied to the editor. */}
+                {Object.keys(aiContent).length > 0 ? (
+                  <VerticalStackPreview
+                    platforms={selectedIntegrations}
+                    chars={chars}
+                    title={title}
+                    media={media}
+                    content={aiContent}
+                    onBodyChange={(id, body) =>
+                      setAiContent((prev) => ({
+                        ...prev,
+                        [id]: { ...(prev[id] || { body: '', tags: [] }), body },
+                      }))
+                    }
+                    onTagsChange={(id, tags) =>
+                      setAiContent((prev) => ({
+                        ...prev,
+                        [id]: { ...(prev[id] || { body: '', tags: [] }), tags },
+                      }))
+                    }
+                  />
+                ) : (
+                  <ShowAllProviders
+                    selectedIntegrations={selectedIntegrations}
+                    current={current}
+                    setCurrent={setCurrent}
+                    chars={chars}
+                    title={title}
+                    value={value}
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -732,48 +853,25 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
         {/* -------- bottom action bar (postiz h-[84px]) ----------------- */}
         <div className="select-none h-[84px] py-[20px] border-t border-newBorder flex items-center mobile:h-auto mobile:min-h-[76px] mobile:py-[12px] mobile:px-[16px]">
           <div className="flex-1 flex ps-[20px] mobile:ps-0 gap-[8px] items-center flex-wrap">
-            {/* datetime scheduling — native datetime-local in a
-                postiz-styled wrapper */}
-            <div className="flex items-center gap-[8px]">
-              <div className="text-[13px] font-[500] text-newTextColor mobile:hidden">
-                Schedule
-              </div>
-              <input
-                type="datetime-local"
-                aria-label="Schedule date and time"
-                value={scheduledAtLocal}
-                onChange={(e) => setScheduledAtLocal(e.target.value)}
-                className="min-h-[40px] px-[12px] py-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner text-[14px] text-newTextColor focus:outline-none focus:border-btnPrimary"
-              />
+            {/* The publish flow is now: PUBLISH → Dialog #1 (AI per-platform)
+                → vertical stack review → Dialog #2 (AI time / schedule / now)
+                → fan out. The old inline datetime-local moved into Dialog #2. */}
+            <div className="text-[13px] text-textItemBlur mobile:hidden">
+              {selected.length
+                ? `Publishing to ${selected.length} platform${selected.length === 1 ? '' : 's'}`
+                : 'Pick at least one platform'}
             </div>
           </div>
           <div className="pe-[20px] mobile:pe-0 flex items-center justify-end gap-[8px] flex-wrap">
             <button
               disabled={loading || connectionsLoading}
-              onClick={() => publish('now')}
-              className="text-white text-[15px] font-[600] min-w-[140px] disabled:cursor-not-allowed disabled:opacity-80 outline-none gap-[8px] flex justify-center items-center h-[44px] rounded-[8px] bg-[#D82D7E] px-[20px] cursor-pointer"
+              onClick={() => publish()}
+              className="text-white text-[15px] font-[600] min-w-[160px] disabled:cursor-not-allowed disabled:opacity-80 outline-none gap-[8px] flex justify-center items-center h-[44px] rounded-[8px] bg-[#D82D7E] px-[20px] cursor-pointer"
             >
               {loading ? (
                 <div className="animate-spin h-[20px] w-[20px] border-4 border-white border-t-transparent rounded-full" />
               ) : (
-                'Publish Now'
-              )}
-            </button>
-            <button
-              disabled={loading || connectionsLoading}
-              onClick={() => publish('schedule')}
-              className="text-white relative min-w-[180px] btnSub disabled:cursor-not-allowed disabled:opacity-80 outline-none gap-[8px] flex justify-center items-center h-[44px] rounded-[8px] bg-[#612BD3] ps-[20px] pe-[16px] cursor-pointer"
-            >
-              {loading ? (
-                <div className="absolute left-[50%] top-[50%] -translate-y-[50%] -translate-x-[50%]">
-                  <div className="animate-spin h-[20px] w-[20px] border-4 border-white border-t-transparent rounded-full" />
-                </div>
-              ) : (
-                <div className="text-[15px] font-[600]">
-                  {selected.length === 0
-                    ? 'Check the circles above'
-                    : scheduleLabel}
-                </div>
+                'Publish'
               )}
             </button>
           </div>
@@ -786,6 +884,29 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
     return (
       <>
         {content}
+        {flowPostCardId && (
+          <>
+            <AiContentDialog
+              open={aiDialogOpen}
+              token={token!}
+              postCardId={flowPostCardId}
+              platforms={selectedIntegrations}
+              platformEnums={selectedPlatformEnums}
+              onClose={() => setAiDialogOpen(false)}
+              onChoose={handleAiChoice}
+            />
+            <ScheduleDialog
+              open={scheduleDialogOpen}
+              token={token!}
+              postCardId={flowPostCardId}
+              platforms={selectedIntegrations}
+              platformEnums={selectedPlatformEnums}
+              title={title}
+              onClose={() => setScheduleDialogOpen(false)}
+              onConfirm={handleScheduleConfirm}
+            />
+          </>
+        )}
         {loading && (
           <PublishLoader
             count={selected.length}
@@ -805,6 +926,29 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
       <div className="relative flex-1 min-w-0 flex flex-col text-newTextColor overflow-y-auto">
         {content}
       </div>
+      {flowPostCardId && (
+        <>
+          <AiContentDialog
+            open={aiDialogOpen}
+            token={token!}
+            postCardId={flowPostCardId}
+            platforms={selectedIntegrations}
+            platformEnums={selectedPlatformEnums}
+            onClose={() => setAiDialogOpen(false)}
+            onChoose={handleAiChoice}
+          />
+          <ScheduleDialog
+            open={scheduleDialogOpen}
+            token={token!}
+            postCardId={flowPostCardId}
+            platforms={selectedIntegrations}
+            platformEnums={selectedPlatformEnums}
+            title={title}
+            onClose={() => setScheduleDialogOpen(false)}
+            onConfirm={handleScheduleConfirm}
+          />
+        </>
+      )}
       {loading && (
         <PublishLoader
           count={selected.length}
