@@ -12,13 +12,12 @@ import {
   Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, UseGuards, Inject } from '@nestjs/common';
 import type { Request } from 'express';
 import { PostCardService, type PostCardView } from '@netamplify/nestjs-libraries/database/prisma/postcards/postcards.service';
-import { AiService, type AiContentMap, type ScheduleSuggestion } from '@netamplify/nestjs-libraries/ai/ai.service';
+import { AiService, type AiContentMap } from '@netamplify/nestjs-libraries/ai/ai.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { errorMapper, ServiceError } from '@netamplify/nestjs-libraries/services/error.mapper';
 import {
   PLATFORM_SCHEMA,
   GENERATE_AI_CONTENT_SCHEMA,
-  SUGGEST_SCHEDULE_SCHEMA,
 } from '@netamplify/nestjs-libraries/validation/schemas';
 import type { Platform } from '@prisma/client';
 
@@ -124,11 +123,12 @@ export class PostCardController {
    * POST /api/postcards/:id/generate-ai-content
    * Body: { platforms: [Platform, ...] }
    *
-   * Dialog #1 → Option A. Runs the VLM (analyze image) → LLM (write unique
-   * copy per platform) pipeline and returns { <Platform>: { body, tags } } —
-   * one entry per requested platform. The client drops these into the
-   * vertical-stack preview cards and ships them back to /publish as
-   * per-platform `aiContent` overrides.
+   * Dialog #1 → Option A. Runs the VLM (Z.ai GLM-4.6V-Flash analyzes the
+   * uploaded image/video) → LLM (Gemini, GLM-4.7-Flash fallback, writes
+   * unique copy per platform) pipeline and returns
+   * { <Platform>: { title, body, tags } } — one entry per requested platform.
+   * The client drops these into the vertical-stack preview cards and ships
+   * them back to /publish as per-platform `aiContent` overrides.
    */
   @Post(':id/generate-ai-content')
   @HttpCode(200)
@@ -150,13 +150,14 @@ export class PostCardController {
       }
       const userId = getUserId(req);
       // Load the PostCard (403 if not owner) so the AI service gets the real
-      // title/description/media — the client doesn't have to re-send them.
+      // title/summary/description/media — the client doesn't have to re-send them.
       const card = await this._postcards.get(userId, id);
       if (!card) {
         throw new ServiceError('NOT_FOUND', `PostCard ${id} not found`);
       }
       const content = await this._ai.generatePerPlatformContent({
         title: card.title,
+        summary: card.summary,
         description: card.description,
         mediaUrls: [
           ...(card.imageUrl ? [card.imageUrl] : []),
@@ -165,46 +166,6 @@ export class PostCardController {
         platforms: parsed.data.platforms as Platform[],
       });
       return { content };
-    } catch (e) {
-      throw errorMapper(e);
-    }
-  }
-
-  /**
-   * POST /api/postcards/:id/suggest-schedule
-   * Body: { platforms: [Platform, ...], title? }
-   *
-   * Dialog #2 → "Use AI-suggested scheduling time". Asks Gemini for the best
-   * single posting time across the selected platforms + returns an ISO
-   * datetime + a human rationale the UI shows next to the picker.
-   */
-  @Post(':id/suggest-schedule')
-  @HttpCode(200)
-  async suggestSchedule(
-    @Param('id') id: string,
-    @Body() body: unknown,
-    @Req() req: Request,
-  ): Promise<ScheduleSuggestion> {
-    try {
-      const parsed = SUGGEST_SCHEDULE_SCHEMA.safeParse(body);
-      if (!parsed.success) {
-        const firstIssue = parsed.error.issues[0];
-        throw new ServiceError(
-          'VALIDATION_ERROR',
-          firstIssue
-            ? `Invalid suggest-schedule input: ${firstIssue.path.join('.') || 'input'} — ${firstIssue.message}`
-            : 'Invalid suggest-schedule input',
-        );
-      }
-      // Verify ownership so the endpoint can't be used to probe others' cards.
-      const card = await this._postcards.get(getUserId(req), id);
-      if (!card) {
-        throw new ServiceError('NOT_FOUND', `PostCard ${id} not found`);
-      }
-      return await this._ai.suggestSchedule(
-        parsed.data.platforms as Platform[],
-        parsed.data.title || card.title,
-      );
     } catch (e) {
       throw errorMapper(e);
     }

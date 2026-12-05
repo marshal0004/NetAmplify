@@ -406,7 +406,13 @@ export interface MockAdapterConfig {
   /** What getIdentity() returns */
   identityResult?: { id: string; username: string };
   /** What exchangeCode() returns */
-  exchangeResult?: { accessToken: string; refreshToken?: string; expiresAt?: number; scopes?: string[] };
+  exchangeResult?: { accessToken: string; refreshToken?: string; expiresAt?: number; scopes: string[] };
+  /**
+   * Filled by createMockAdapter: every FormattedPost the worker passed to
+   * publish(), in call order. Tests assert the formatted title/body/tags
+   * (e.g. the AI per-platform override) against these entries.
+   */
+  publishCalls?: FormattedPost[];
 }
 
 export function createMockAdapter(cfg: MockAdapterConfig): PlatformAdapter {
@@ -429,7 +435,8 @@ export function createMockAdapter(cfg: MockAdapterConfig): PlatformAdapter {
     getAuthUrl() {
       return 'https://example.com/oauth';
     },
-    async publish(_creds, _formatted: FormattedPost) {
+    async publish(_creds, formatted: FormattedPost) {
+      cfg.publishCalls?.push(formatted);
       if (cfg.publishError) throw cfg.publishError;
       return cfg.publishResult ?? { id: 'mock-post-id', url: 'https://example.com/post/mock-post-id' };
     },

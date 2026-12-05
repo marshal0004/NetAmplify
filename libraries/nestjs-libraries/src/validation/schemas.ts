@@ -190,11 +190,13 @@ export const PUBLISH_SCHEMA = z.object({
         platform: PLATFORM_SCHEMA,
         options: z.record(z.string(), z.unknown()).optional(),
         // AI per-platform copy override (Dialog #1 → generate-ai-content).
-        // When set, the publish worker uses THIS body + tags for the target
-        // instead of the shared PostCard description. Stored on
-        // PostTarget.options.aiContent so the worker can read it.
+        // When set, the publish worker uses THIS title + body + tags for the
+        // target instead of the shared PostCard content. Stored on
+        // PostTarget.options.aiContent so the worker can read it. title is
+        // optional — "" / missing = keep the shared PostCard title.
         aiContent: z
           .object({
+            title: z.string().max(120).optional(),
             body: z.string().max(10000),
             tags: z.array(z.string().max(50)).max(20).optional(),
           })
@@ -227,21 +229,17 @@ export const PUBLISH_SCHEMA = z.object({
 
 export const GENERATE_AI_CONTENT_SCHEMA = z.object({
   // The platforms to generate copy for (enum values). The PostCard's existing
-  // title/description/media are read from the DB — the client only sends the
-  // platform list, keeping the request body tiny.
+  // title/summary/description/media are read from the DB — the client only
+  // sends the platform list, keeping the request body tiny.
   platforms: z
     .array(PLATFORM_SCHEMA)
     .min(1, 'Select at least one platform')
     .max(8, 'Maximum 8 platforms'),
 });
 
-export const SUGGEST_SCHEDULE_SCHEMA = z.object({
-  platforms: z
-    .array(PLATFORM_SCHEMA)
-    .min(1, 'Select at least one platform')
-    .max(8, 'Maximum 8 platforms'),
-  title: z.string().max(200).optional(),
-});
+// NOTE: the old SUGGEST_SCHEDULE_SCHEMA (AI-suggested scheduling via Gemini)
+// was removed when Dialog #2 switched to the manual best-times reference
+// table — scheduling is now fully user-driven (datetime-local picker).
 
 // ============================================================================
 // Connections (per-platform credential shapes — Connect Checklist)
@@ -401,4 +399,3 @@ export type TagUpdateInput = z.infer<typeof TAG_UPDATE_SCHEMA>;
 export type PostCardTagAttachInput = z.infer<typeof POSTCARD_TAG_ATTACH_SCHEMA>;
 export type PostRescheduleInput = z.infer<typeof POST_RESCHEDULE_SCHEMA>;
 export type GenerateAiContentInput = z.infer<typeof GENERATE_AI_CONTENT_SCHEMA>;
-export type SuggestScheduleInput = z.infer<typeof SUGGEST_SCHEDULE_SCHEMA>;

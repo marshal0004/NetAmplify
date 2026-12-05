@@ -32,6 +32,8 @@ import type { FC } from 'react';
 
 /** One platform's AI content, editable by the user. */
 export interface PerPlatformContent {
+  /** Platform-specific headline ("" = the shared PostCard title is used). */
+  title: string;
   body: string;
   tags: string[];
 }
@@ -41,12 +43,14 @@ export interface VerticalStackPreviewProps {
   platforms: ComposerIntegration[];
   /** connection id → char limit (lib/platforms.ts PLATFORMS values). */
   chars: Record<string, number>;
-  /** The shared PostCard title (YouTube preview reads it). */
+  /** The shared PostCard title (fallback when a platform title is empty). */
   title: string;
   /** The shared media (rendered inside each native card). */
   media: Array<{ path: string; id: string }>;
   /** Per-platform AI content, keyed by ComposerIntegration.id. */
   content: Record<string, PerPlatformContent>;
+  /** Update one platform's title. */
+  onTitleChange: (integrationId: string, title: string) => void;
   /** Update one platform's body. */
   onBodyChange: (integrationId: string, body: string) => void;
   /** Update one platform's tags (comma-separated input → array). */
@@ -63,6 +67,7 @@ export const VerticalStackPreview: React.FC<VerticalStackPreviewProps> = ({
   title,
   media,
   content,
+  onTitleChange,
   onBodyChange,
   onTagsChange,
 }) => {
@@ -78,8 +83,10 @@ export const VerticalStackPreview: React.FC<VerticalStackPreviewProps> = ({
             charLimit={chars[integration.id] || 0}
             title={title}
             media={media}
+            aiTitle={item.title}
             body={item.body}
             tags={item.tags}
+            onTitleChange={(t) => onTitleChange(integration.id, t)}
             onBodyChange={(b) => onBodyChange(integration.id, b)}
             onTagsChange={(t) => onTagsChange(integration.id, t)}
           />
@@ -98,8 +105,10 @@ const StackCard: React.FC<{
   charLimit: number;
   title: string;
   media: Array<{ path: string; id: string }>;
+  aiTitle: string;
   body: string;
   tags: string[];
+  onTitleChange: (title: string) => void;
   onBodyChange: (body: string) => void;
   onTagsChange: (tags: string[]) => void;
 }> = ({
@@ -107,11 +116,16 @@ const StackCard: React.FC<{
   charLimit,
   title,
   media,
+  aiTitle,
   body,
   tags,
+  onTitleChange,
   onBodyChange,
   onTagsChange,
 }) => {
+  // The platform-specific AI title wins; "" falls back to the shared
+  // PostCard title (title-less platforms emit "" by prompt design).
+  const effectiveTitle = aiTitle.trim() || title;
   // The native preview reads `value[].content` from IntegrationContext — wrap
   // the AI body in the same shape (a title-bold paragraph + the body) so the
   // existing LinkedinPreview/FacebookPreview/... render it unchanged.
@@ -119,13 +133,13 @@ const StackCard: React.FC<{
     () => [
       {
         id: integration.id,
-        content: title
-          ? `<p><strong>${escapeHtml(title)}</strong></p><p>${escapeHtml(body)}</p>`
+        content: effectiveTitle
+          ? `<p><strong>${escapeHtml(effectiveTitle)}</strong></p><p>${escapeHtml(body)}</p>`
           : `<p>${escapeHtml(body)}</p>`,
         image: media,
       },
     ],
-    [integration.id, title, body, media],
+    [integration.id, effectiveTitle, body, media],
   );
 
   const { component: ProviderComponent } =
@@ -166,7 +180,7 @@ const StackCard: React.FC<{
           integration,
           allIntegrations: [integration],
           current: integration.id,
-          title,
+          title: effectiveTitle,
           value,
         }}
       >
@@ -181,8 +195,24 @@ const StackCard: React.FC<{
         </div>
       </IntegrationContext.Provider>
 
-      {/* editable panel: body textarea + tags input */}
+      {/* editable panel: title input + body textarea + tags input */}
       <div className="p-[14px] flex flex-col gap-[10px]">
+        <div className="flex flex-col gap-[4px]">
+          <label className="text-[12px] font-[600] text-newTextColor">
+            Title{' '}
+            <span className="font-[400] text-textItemBlur">
+              (leave empty to use the shared title)
+            </span>
+          </label>
+          <input
+            type="text"
+            value={aiTitle}
+            onChange={(e) => onTitleChange(e.target.value)}
+            maxLength={100}
+            placeholder={title || 'Shared post title…'}
+            className="w-full min-h-[36px] px-[10px] py-[6px] rounded-[6px] border border-newTableBorder bg-newBgColor text-[13px] text-newTextColor focus:outline-none focus:border-btnPrimary"
+          />
+        </div>
         <label className="text-[12px] font-[600] text-newTextColor">
           Edit copy
         </label>

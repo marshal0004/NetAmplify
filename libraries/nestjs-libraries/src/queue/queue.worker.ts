@@ -201,16 +201,26 @@ export class PublishWorker implements OnModuleInit, OnModuleDestroy {
 
     // 5.1 AI per-platform override (Dialog #1 → generate-ai-content).
     // When the user chose "Generate unique content per platform", each
-    // PostTarget carries its own { body, tags } in options.aiContent. Apply
-    // it AFTER the format engine so the AI copy REPLACES the shared
+    // PostTarget carries its own { title, body, tags } in options.aiContent.
+    // Apply it AFTER the format engine so the AI copy REPLACES the shared
     // title/summary/description body, while keeping the format engine's
     // url / options / media wiring intact. hashtags come from the AI tags
     // (bare tokens, no '#'); the adapters join them with the platform prefix.
+    // A non-empty AI title overrides the shared PostCard title (YouTube /
+    // Dev.to headline); an empty title ("" or missing) keeps the shared one —
+    // title-less platforms (X, LinkedIn, …) emit "" by prompt design.
     const aiContent = targetOptions.aiContent as
-      | { body?: string; tags?: string[] }
+      | { title?: string; body?: string; tags?: string[] }
       | undefined;
     if (aiContent && typeof aiContent.body === 'string' && aiContent.body.trim()) {
       formatted.body = aiContent.body;
+      if (
+        typeof aiContent.title === 'string' &&
+        aiContent.title.trim() &&
+        formatted.title !== undefined
+      ) {
+        formatted.title = aiContent.title.trim();
+      }
       if (Array.isArray(aiContent.tags)) {
         formatted.hashtags = aiContent.tags
           .map((t) => String(t).trim().replace(/^#/, ''))

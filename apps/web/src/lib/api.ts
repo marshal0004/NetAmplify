@@ -112,18 +112,14 @@ export interface Preview {
 
 /** One AI-written post for a single platform (Dialog #1 output). */
 export interface AiPlatformContent {
+  /** Platform-specific headline ("" = use the shared PostCard title). */
+  title: string;
   body: string;
   tags: string[];
 }
 
 /** Map of platform enum value → AI content. One entry per requested platform. */
 export type AiContentMap = Partial<Record<string, AiPlatformContent>>;
-
-/** AI scheduling suggestion (Dialog #2 → "Use AI-suggested time"). */
-export interface ScheduleSuggestion {
-  scheduledAt: string;
-  rationale: string;
-}
 
 export interface PostTarget {
   id: string;
@@ -307,8 +303,9 @@ export const api = {
         token,
       ),
     /**
-     * Dialog #1 → Option A. Runs the VLM (analyze image) → LLM (write unique
-     * copy per platform) pipeline. Returns one { body, tags } per platform.
+     * Dialog #1 → Option A. Runs the VLM (Z.ai GLM-4.6V-Flash analyzes the
+     * image/video) → LLM (Gemini, GLM-4.7-Flash fallback) pipeline. Returns
+     * one { title, body, tags } per platform.
      */
     generateAiContent: (
       token: string,
@@ -318,24 +315,6 @@ export const api = {
       apiFetch<{ content: AiContentMap }>(
         `/api/postcards/${id}/generate-ai-content`,
         { method: 'POST', body: JSON.stringify({ platforms }) },
-        token,
-      ),
-    /**
-     * Dialog #2 → "Use AI-suggested time". Gemini picks the best single
-     * posting time across the selected platforms.
-     */
-    suggestSchedule: (
-      token: string,
-      id: string,
-      platforms: string[],
-      title?: string,
-    ) =>
-      apiFetch<ScheduleSuggestion>(
-        `/api/postcards/${id}/suggest-schedule`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ platforms, ...(title ? { title } : {}) }),
-        },
         token,
       ),
   },

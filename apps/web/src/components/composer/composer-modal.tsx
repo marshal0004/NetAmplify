@@ -237,8 +237,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
   // ---- publish flow state (Dialog #1 → vertical stack → Dialog #2) --------
 
   // The PostCard id once it's been created/updated (the dialogs need it to
-  // call generate-ai-content / suggest-schedule). Null until validation passes
-  // + the card is saved.
+  // call generate-ai-content). Null until validation passes + the card is
+  // saved.
   const [flowPostCardId, setFlowPostCardId] = useState<string | null>(null);
   // Dialog #1 (AI per-platform vs same content) visibility.
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
@@ -489,7 +489,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
           )?.platform;
           if (!platformEnum) continue;
           const c = content[platformEnum];
-          if (c) next[integ.id] = { body: c.body, tags: c.tags };
+          if (c) next[integ.id] = { title: c.title, body: c.body, tags: c.tags };
         }
         setAiContent(next);
         // The preview now shows the vertical stack. Switch to the preview tab
@@ -504,7 +504,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
 
   /** Dialog #2 confirmed: fan out the publish with per-platform aiContent. */
   const handleScheduleConfirm = useCallback(
-    async (mode: 'ai' | 'manual' | 'now', scheduledAt?: string) => {
+    async (mode: 'manual' | 'now', scheduledAt?: string) => {
       if (!token || !flowPostCardId) return;
       setScheduleDialogOpen(false);
       setLoading(true);
@@ -519,10 +519,11 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
               platform: c.platform,
               // Only attach aiContent when the user chose AI per-platform +
               // this platform got a generated copy. The worker uses it to
-              // override the shared description for this target.
+              // override the shared title + description for this target.
               ...(ai && ai.body.trim()
                 ? {
                     aiContent: {
+                      ...(ai.title.trim() ? { title: ai.title } : {}),
                       body: ai.body,
                       ...(ai.tags.length ? { tags: ai.tags } : {}),
                     },
@@ -822,16 +823,31 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
                     title={title}
                     media={media}
                     content={aiContent}
+                    onTitleChange={(id, t) =>
+                      setAiContent((prev) => ({
+                        ...prev,
+                        [id]: {
+                          ...(prev[id] || { title: '', body: '', tags: [] }),
+                          title: t,
+                        },
+                      }))
+                    }
                     onBodyChange={(id, body) =>
                       setAiContent((prev) => ({
                         ...prev,
-                        [id]: { ...(prev[id] || { body: '', tags: [] }), body },
+                        [id]: {
+                          ...(prev[id] || { title: '', body: '', tags: [] }),
+                          body,
+                        },
                       }))
                     }
                     onTagsChange={(id, tags) =>
                       setAiContent((prev) => ({
                         ...prev,
-                        [id]: { ...(prev[id] || { body: '', tags: [] }), tags },
+                        [id]: {
+                          ...(prev[id] || { title: '', body: '', tags: [] }),
+                          tags,
+                        },
                       }))
                     }
                   />
@@ -897,11 +913,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
             />
             <ScheduleDialog
               open={scheduleDialogOpen}
-              token={token!}
-              postCardId={flowPostCardId}
               platforms={selectedIntegrations}
               platformEnums={selectedPlatformEnums}
-              title={title}
               onClose={() => setScheduleDialogOpen(false)}
               onConfirm={handleScheduleConfirm}
             />
@@ -939,11 +952,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
           />
           <ScheduleDialog
             open={scheduleDialogOpen}
-            token={token!}
-            postCardId={flowPostCardId}
             platforms={selectedIntegrations}
             platformEnums={selectedPlatformEnums}
-            title={title}
             onClose={() => setScheduleDialogOpen(false)}
             onConfirm={handleScheduleConfirm}
           />

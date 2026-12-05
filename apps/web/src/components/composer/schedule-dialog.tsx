@@ -3,60 +3,57 @@
 // NetAmplify Web — ScheduleDialog (Dialog #2 in the publish flow).
 //
 // Opens after the user has reviewed the per-platform (or shared) postcards in
-// the vertical-stack preview. Offers three publishing options:
+// the vertical-stack preview. Offers two publishing options:
 //
-//   1. "Use AI-suggested scheduling time" → calls api.postcards.suggestSchedule,
-//      autofills the datetime-local picker with Gemini's recommended time, and
-//      shows the rationale. The user can still tweak it before confirming.
-//   2. "Schedule yourself" → manual datetime-local picker; user picks the time.
-//   3. "Publish now" → publish immediately, no scheduling.
+//   1. "Schedule yourself" → manual datetime-local picker. A best-posting-
+//      times reference table (per platform) sits right above it: rows for
+//      the platforms selected in this post are highlighted, and clicking a
+//      row's peak window pre-fills the picker with that platform's next
+//      peak slot (e.g. Instagram → next Thursday 9 AM, user's local time).
+//   2. "Publish now" → publish immediately, no scheduling.
+//
+// (The old "AI-suggested scheduling time" option was removed — scheduling is
+// now fully manual, informed by the static best-times table.)
 //
 // Returns the chosen mode + (when applicable) the ISO scheduledAt to the
 // composer, which then fans out the publish call with per-platform aiContent.
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import dayjs from 'dayjs';
 import clsx from 'clsx';
-import { api } from '@/lib/api';
 import { PlatformIcon } from '@/components/PlatformIcon';
-import { CrossIcon, SparkleIcon } from '@/components/ui/icons';
+import { CrossIcon } from '@/components/ui/icons';
+import {
+  PLATFORM_BEST_TIMES,
+  nextPeakDate,
+  toDatetimeLocal,
+} from '@/lib/best-times';
+import { platformIcon } from '@/lib/platforms';
 import type { ComposerIntegration } from './previews/integration.context';
 
-type Mode = 'ai' | 'manual' | 'now';
+type Mode = 'manual' | 'now';
 
 export interface ScheduleDialogProps {
   open: boolean;
-  token: string;
-  postCardId: string;
+  /** The selected platforms — drives which best-times rows are highlighted. */
   platforms: ComposerIntegration[];
+  /** Platform enum values for the selected platforms (parallel to `platforms`). */
   platformEnums: string[];
-  /** The PostCard title — passed to suggestSchedule for context. */
-  title: string;
   onClose: () => void;
   /** Called with the chosen mode + the ISO scheduledAt (undefined for 'now'). */
   onConfirm: (mode: Mode, scheduledAt?: string) => void;
 }
 
-// datetime-local inputs take LOCAL time — same conversion as the composer.
-const toLocalInput = (v?: string | null) =>
-  v ? dayjs(v).format('YYYY-MM-DDTHH:mm') : '';
-
 export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
   open,
-  token,
-  postCardId,
   platforms,
   platformEnums,
-  title,
   onClose,
   onConfirm,
 }) => {
   const [mode, setMode] = useState<Mode>('now');
   const [manualTime, setManualTime] = useState('');
-  const [aiTime, setAiTime] = useState('');
-  const [aiRationale, setAiRationale] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Reset state every time the dialog opens fresh.
@@ -64,43 +61,55 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
     if (!open) return;
     setMode('now');
     setManualTime('');
-    setAiTime('');
-    setAiRationale('');
-    setAiLoading(false);
     setError(null);
   }, [open]);
 
-  if (!open) return null;
-
-  const requestAiTime = async () => {
-    setAiLoading(true);
-    setError(null);
-    try {
-      const suggestion = await api.postcards.suggestSchedule(
-        token,
-        postCardId,
-        platformEnums,
-        title,
-      );
-      setAiTime(toLocalInput(suggestion.scheduledAt));
-      setAiRationale(suggestion.rationale);
-      setMode('ai');
-    } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : 'Could not get an AI suggestion. Pick a time manually or publish now.',
-      );
-    } finally {
-      setAiLoading(false);
+  // The best-times rows relevant to THIS post: only platforms NetAmplify can
+  // publish to that the user actually selected (deduped — X OAuth + X cookie
+  // share one row).
+  const selectedEnums = useMemo(
+    () => [...new Set(platformEnums.map((e) => e.toUpperCase()))],
+    [platformEnums],
+  );
+  const relevantRows = useMemo(() => {
+    const byEnum = new Map(PLATFORM_BEST_TIMES.map((r) => [r.platform, r]));
+    const seen = new Set<string>();
+    const rows = [];
+    for (const e of selectedEnums) {
+      const row = byEnum.get(e);
+      if (!row || seen.has(row.name)) continue;
+      seen.add(row.name);
+      rows.push(row);
     }
-  };
+    return rows;
+  }, [selectedEnums]);
+
+  // The overall next peak across the selected platforms (the "best overlap"
+  // hint) — the soonest upcoming peak slot among the highlighted rows.
+  const soonestPeak = useMemo(() => {
+    if (!relevantRows.length) return null;
+    let best: { row: (typeof relevantRows)[number]; at: Date } | null = null;
+    for (const row of relevantRows) {
+      const at = nextPeakDate(row.peak.day, row.peak.hour);
+      if (!best || at < best.at) best = { row, at };
+    }
+    return best;
+  }, [relevantRows]);
+
+  if (!open) return null;
 
   const canConfirm = () => {
     if (mode === 'now') return true;
     if (mode === 'manual') return !!manualTime;
-    if (mode === 'ai') return !!aiTime;
     return false;
+  };
+
+  /** Pre-fill the picker with a platform's next peak slot. */
+  const applyPeak = (day: number, hour: number) => {
+    const d = nextPeakDate(day, hour);
+    setManualTime(toDatetimeLocal(d));
+    setMode('manual');
+    setError(null);
   };
 
   const handleConfirm = () => {
@@ -108,14 +117,18 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
       onConfirm('now', undefined);
       return;
     }
-    const local = mode === 'ai' ? aiTime : manualTime;
-    if (!local) return;
-    onConfirm(mode, dayjs(local).toISOString());
+    if (!manualTime) return;
+    const iso = dayjs(manualTime).toISOString();
+    if (!iso || dayjs(manualTime).isBefore(dayjs())) {
+      setError('Pick a time in the future.');
+      return;
+    }
+    onConfirm(mode, iso);
   };
 
   return createPortal(
     <div className="fixed inset-0 z-[400] flex items-center justify-center bg-black/60 backdrop-blur-sm animate-fadeIn p-[16px]">
-      <div className="w-full max-w-[480px] max-h-[90vh] overflow-y-auto rounded-[16px] border border-newTableBorder bg-newBgColorInner shadow-2xl">
+      <div className="w-full max-w-[560px] max-h-[90vh] overflow-y-auto rounded-[16px] border border-newTableBorder bg-newBgColorInner shadow-2xl scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner">
         {/* header */}
         <div className="flex items-center justify-between px-[24px] py-[18px] border-b border-newBorder sticky top-0 bg-newBgColorInner z-10">
           <h2 className="text-[16px] font-[600] text-newTextColor">
@@ -132,7 +145,7 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
         </div>
 
         {/* body */}
-        <div className="px-[24px] py-[20px] flex flex-col gap-[12px]">
+        <div className="px-[24px] py-[20px] flex flex-col gap-[14px]">
           <div className="flex flex-wrap gap-[6px]">
             {platforms.map((p) => (
               <PlatformIcon
@@ -154,56 +167,7 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
             </div>
           )}
 
-          {/* Option 1 — AI suggested time */}
-          <button
-            type="button"
-            onClick={requestAiTime}
-            disabled={aiLoading}
-            className={clsx(
-              'text-left rounded-[12px] border-2 p-[14px] transition-colors cursor-pointer',
-              mode === 'ai'
-                ? 'border-[#622FF6] bg-[#622FF6]/5'
-                : 'border-newTableBorder bg-newBgColor hover:border-[#A3A3A3]',
-              aiLoading && 'opacity-70 cursor-wait',
-            )}
-          >
-            <div className="flex items-start gap-[12px]">
-              <div className="flex w-[34px] h-[34px] shrink-0 items-center justify-center rounded-[8px] bg-[#612BD3] text-white">
-                {aiLoading ? (
-                  <div className="animate-spin h-[16px] w-[16px] border-[2px] border-white border-t-transparent rounded-full" />
-                ) : (
-                  <SparkleIcon size={16} />
-                )}
-              </div>
-              <div className="flex-1 min-w-0">
-                <span className="text-[14px] font-[600] text-newTextColor">
-                  Use AI-suggested scheduling time
-                </span>
-                <p className="mt-[3px] text-[12px] text-textItemBlur leading-[1.45]">
-                  AI picks an optimal posting time based on platform
-                  best-practices + audience engagement windows.
-                </p>
-                {aiTime && (
-                  <div className="mt-[8px] flex flex-col gap-[4px]">
-                    <input
-                      type="datetime-local"
-                      value={aiTime}
-                      onChange={(e) => setAiTime(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      className="w-full min-h-[38px] px-[10px] py-[6px] rounded-[6px] border border-newTableBorder bg-newBgColorInner text-[13px] text-newTextColor focus:outline-none focus:border-btnPrimary"
-                    />
-                    {aiRationale && (
-                      <p className="text-[11px] text-textItemBlur italic leading-[1.4]">
-                        {aiRationale}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </button>
-
-          {/* Option 2 — Schedule yourself */}
+          {/* Option 1 — Schedule yourself (picker + best-times table) */}
           <div
             className={clsx(
               'rounded-[12px] border-2 p-[14px] transition-colors',
@@ -224,22 +188,100 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
                   Schedule yourself
                 </span>
                 <p className="mt-[3px] text-[12px] text-textItemBlur leading-[1.45]">
-                  Pick the exact date and time.
+                  Pick the exact date and time — or click a peak window in the
+                  table below to pre-fill the best slot.
                 </p>
-                <input
-                  type="datetime-local"
-                  value={manualTime}
-                  onChange={(e) => {
-                    setManualTime(e.target.value);
-                    setMode('manual');
-                  }}
-                  className="mt-[8px] w-full min-h-[38px] px-[10px] py-[6px] rounded-[6px] border border-newTableBorder bg-newBgColorInner text-[13px] text-newTextColor focus:outline-none focus:border-btnPrimary"
-                />
               </div>
             </label>
+            <input
+              type="datetime-local"
+              value={manualTime}
+              onChange={(e) => {
+                setManualTime(e.target.value);
+                setMode('manual');
+              }}
+              aria-label="Scheduled date and time"
+              className="mt-[10px] w-full min-h-[38px] px-[10px] py-[6px] rounded-[6px] border border-newTableBorder bg-newBgColorInner text-[13px] text-newTextColor focus:outline-none focus:border-btnPrimary"
+            />
+
+            {/* Best-times reference table (only the platforms in this post) */}
+            {relevantRows.length > 0 && (
+              <div className="mt-[12px] rounded-[10px] border border-newTableBorder overflow-hidden">
+                <div className="px-[12px] py-[8px] bg-newBgColor border-b border-newTableBorder flex items-center justify-between gap-[8px]">
+                  <span className="text-[11px] font-[700] uppercase tracking-wide text-textItemBlur">
+                    Best times to post
+                  </span>
+                  {soonestPeak && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyPeak(soonestPeak.row.peak.day, soonestPeak.row.peak.hour)
+                      }
+                      className="text-[11px] font-[600] text-[#612BD3] hover:text-[#622FF6] cursor-pointer whitespace-nowrap"
+                      title={`Pre-fill the next peak slot (${soonestPeak.row.name} ${soonestPeak.row.peakWindow})`}
+                    >
+                      Soonest peak: {soonestPeak.row.name}{' '}
+                      {toDatetimeLocal(soonestPeak.at)}
+                    </button>
+                  )}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[12px] border-collapse min-w-[440px]">
+                    <thead>
+                      <tr className="text-textItemBlur">
+                        <th className="text-left font-[600] px-[12px] py-[6px]">Platform</th>
+                        <th className="text-left font-[600] px-[12px] py-[6px]">Best days</th>
+                        <th className="text-left font-[600] px-[12px] py-[6px]">Best times (local)</th>
+                        <th className="text-left font-[600] px-[12px] py-[6px]">Peak window</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {relevantRows.map((row) => (
+                        <tr
+                          key={row.platform}
+                          className="border-t border-newTableBorder"
+                        >
+                          <td className="px-[12px] py-[7px]">
+                            <span className="flex items-center gap-[7px] text-newTextColor font-[600]">
+                              <PlatformIcon
+                                identifier={platformIcon(row.platform)}
+                                size={16}
+                                className="rounded-[4px]"
+                                iconClassName="min-w-[16px] min-h-[16px] rounded-[4px]"
+                              />
+                              {row.name}
+                            </span>
+                          </td>
+                          <td className="px-[12px] py-[7px] text-textItemBlur whitespace-nowrap">
+                            {row.bestDays}
+                          </td>
+                          <td className="px-[12px] py-[7px] text-textItemBlur whitespace-nowrap">
+                            {row.bestTimes}
+                          </td>
+                          <td className="px-[12px] py-[7px] whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => applyPeak(row.peak.day, row.peak.hour)}
+                              title={`Pre-fill the next ${row.peakWindow} (${row.name} peak)`}
+                              className="font-[700] text-[#612BD3] hover:text-[#622FF6] cursor-pointer bg-[#612BD3]/10 hover:bg-[#612BD3]/20 rounded-full px-[9px] py-[2px] transition-colors"
+                            >
+                              {row.peakWindow}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="px-[12px] py-[7px] text-[11px] text-textItemBlur border-t border-newTableBorder leading-[1.4]">
+                  Times are in your local timezone. Click a peak window to
+                  pre-fill the picker with its next occurrence.
+                </p>
+              </div>
+            )}
           </div>
 
-          {/* Option 3 — Publish now */}
+          {/* Option 2 — Publish now */}
           <button
             type="button"
             onClick={() => setMode('now')}
