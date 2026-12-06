@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
+import { AnimatedButton } from '@/components/ui/animated-button';
 
 const COOKIE_NAME = 'netamplify_token';
 const COOKIE_MAX_AGE = 7 * 24 * 3600;
@@ -44,7 +45,7 @@ export default function SignupPage() {
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-lg border border-newTableBorder bg-newBgColor px-3 py-2 text-btnText placeholder:text-textItemBlur focus:border-btnPrimary focus:outline-none"
+              className="w-full rounded-[10px] border border-nxBorder bg-nxSurface2 px-3 py-2 text-btnText placeholder:text-textItemBlur focus:border-btnPrimary focus:outline-none focus:shadow-[0_0_0_2px_var(--new-btn-primary)]"
               placeholder="Your name"
             />
           </div>
@@ -55,7 +56,7 @@ export default function SignupPage() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg border border-newTableBorder bg-newBgColor px-3 py-2 text-btnText placeholder:text-textItemBlur focus:border-btnPrimary focus:outline-none"
+              className="w-full rounded-[10px] border border-nxBorder bg-nxSurface2 px-3 py-2 text-btnText placeholder:text-textItemBlur focus:border-btnPrimary focus:outline-none focus:shadow-[0_0_0_2px_var(--new-btn-primary)]"
               placeholder="you@example.com"
             />
           </div>
@@ -67,7 +68,7 @@ export default function SignupPage() {
               minLength={6}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border border-newTableBorder bg-newBgColor px-3 py-2 text-btnText placeholder:text-textItemBlur focus:border-btnPrimary focus:outline-none"
+              className="w-full rounded-[10px] border border-nxBorder bg-nxSurface2 px-3 py-2 text-btnText placeholder:text-textItemBlur focus:border-btnPrimary focus:outline-none focus:shadow-[0_0_0_2px_var(--new-btn-primary)]"
               placeholder="At least 6 characters"
             />
           </div>
@@ -76,13 +77,9 @@ export default function SignupPage() {
               {error}
             </p>
           )}
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-lg bg-btnPrimary px-4 py-2 font-medium text-white transition hover:opacity-90 disabled:opacity-50"
-          >
+          <AnimatedButton type="submit" disabled={loading} className="w-full">
             {loading ? 'Creating account…' : 'Sign up'}
-          </button>
+          </AnimatedButton>
         </form>
         <p className="mt-4 text-center text-sm text-textItemBlur">
           Already have an account?{' '}

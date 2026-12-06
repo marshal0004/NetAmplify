@@ -40,6 +40,7 @@ import clsx from 'clsx';
 import { api, ApiError, type Tag } from '@/lib/api';
 import { getTokenCookie } from '@/lib/auth';
 import { Input } from '@/components/ui/input';
+import { AnimatedButton } from '@/components/ui/animated-button';
 import {
   CheckIcon,
   CrossIcon,
@@ -391,17 +392,18 @@ export function TagsView() {
             Color-coded labels for your PostCards.
           </p>
           {/* the postiz "Add New Tag" button (popover variant: bg-[#612BD3]) */}
-          <button
+          <AnimatedButton
             type="button"
             onClick={() => {
               setError('');
               setDialog({ mode: 'create' });
             }}
-            className="flex h-[40px] items-center gap-[8px] rounded-[8px] bg-btnPrimary px-[16px] text-[14px] font-[600] text-white transition hover:opacity-90"
           >
-            <PlusIcon size={20} />
-            Add New Tag
-          </button>
+            <span className="inline-flex items-center gap-[6px]">
+              <PlusIcon size={18} />
+              Add New Tag
+            </span>
+          </AnimatedButton>
         </div>
 
         {error && (

@@ -58,10 +58,10 @@
        ui/select, settings inputClass, composer editor) — see those files. */
     --new-back-drop: #000000;
     --new-settings: rgba(12,16,44,.50);
-    --new-border: rgba(255,255,255,.10);
+    --new-border: rgba(255,255,255,.16);
     --new-bgColor: transparent;
     --new-bgColorInner: rgba(12,16,44,.50);
-    --new-sep: rgba(255,255,255,.10);
+    --new-sep: rgba(255,255,255,.16);
     --new-bgLineColor: rgba(255,255,255,.04);
     --new-textItemFocused: #a78bfa;
     --new-textItemBlur: #aab2dd;
@@ -73,7 +73,7 @@
     --new-btn-primary: #7c3aed;
     --new-ai-btn: #e84a93;
     --new-box-hover: rgba(8,10,30,.60);
-    --new-table-border: rgba(255,255,255,.10);
+    --new-table-border: rgba(255,255,255,.16);
     --new-table-header: rgba(12,16,44,.50);
     --new-table-text: #aab2dd;
     --new-table-text-focused: #e84a93;
@@ -94,7 +94,7 @@
     --border-preview: transparent;
     --preview-box-shadow: none;
     --card-shadow: 0 8px 30px rgba(76,29,149,.08);
-    --linkedin-border: rgba(255,255,255,.10);
+    --linkedin-border: rgba(255,255,255,.16);
     --linkedin-bg: rgba(12,16,44,.50);
     --linkedin-text: #c6c7c8;
     --facebook-bg: rgba(12,16,44,.50);
@@ -105,25 +105,28 @@
     --youtube-bg: rgba(12,16,44,.50);
     --youtube-button: #F1F1F1;
     --youtube-action-color: rgba(8,10,30,.60);
-    --youtube-svg-border: rgba(255,255,255,.10);
+    --youtube-svg-border: rgba(255,255,255,.16);
     /* NX surface system tokens */
     --nx-surface-1: rgba(12,16,44,.50);
     --nx-surface-2: rgba(8,10,30,.60);
     --nx-editor: rgba(8,10,30,.88);
-    --nx-border: rgba(255,255,255,.10);
-    --nx-hairline: rgba(255,255,255,.08);
+    --nx-border: rgba(255,255,255,.16);
+    --nx-hairline: rgba(255,255,255,.12);
     --nx-shadow: 0 8px 30px rgba(76,29,149,.08);
     --nx-text: #f2f4ff;
     --nx-text-muted: #aab2dd;
     --nx-radius-card: 14px;
     --nx-radius-input: 10px;
     --nx-focus: 0 0 0 2px #7c3aed;
+    --nx-anim-accent: #7c3aed;
+    --nx-anim-hover-text: #ffffff;
+    --nx-cal-border: rgba(255,255,255,.28);
   }
   .light {
     --new-back-drop: #2d1b57;
     --new-settings: rgba(255,255,255,.62);
-    --new-sep: rgba(255,255,255,.7);
-    --new-border: rgba(255,255,255,.7);
+    --new-sep: rgba(76,29,149,.16);
+    --new-border: rgba(76,29,149,.16);
     --new-bgColor: transparent;
     --new-bgColorInner: rgba(255,255,255,.62);
     --new-bgLineColor: rgba(76,29,149,.04);
@@ -137,7 +140,7 @@
     --new-btn-primary: #612bd3;
     --new-ai-btn: #d82d7e;
     --new-box-hover: rgba(255,255,255,.82);
-    --new-table-border: rgba(255,255,255,.7);
+    --new-table-border: rgba(76,29,149,.16);
     --new-table-header: rgba(255,255,255,.62);
     --new-table-text: #4b5380;
     --new-table-text-focused: #d82d7e;
@@ -159,7 +162,7 @@
     --preview-box-shadow: 0 1px 3px 0 rgba(38, 32, 64, 0.08),
       0 1px 2px -1px rgba(38, 32, 64, 0.06);
     --card-shadow: 0 8px 30px rgba(76,29,149,.08);
-    --linkedin-border: rgba(255,255,255,.7);
+    --linkedin-border: rgba(76,29,149,.16);
     --linkedin-bg: rgba(255,255,255,.62);
     --linkedin-text: #707070;
     --facebook-bg: rgba(255,255,255,.62);
@@ -175,14 +178,17 @@
     --nx-surface-1: rgba(255,255,255,.62);
     --nx-surface-2: rgba(255,255,255,.82);
     --nx-editor: rgba(255,255,255,.92);
-    --nx-border: rgba(255,255,255,.7);
-    --nx-hairline: rgba(76,29,149,.10);
+    --nx-border: rgba(76,29,149,.16);
+    --nx-hairline: rgba(76,29,149,.12);
     --nx-shadow: 0 8px 30px rgba(76,29,149,.08);
     --nx-text: #0b1030;
     --nx-text-muted: #4b5380;
     --nx-radius-card: 14px;
     --nx-radius-input: 10px;
     --nx-focus: 0 0 0 2px #612bd3;
+    --nx-anim-accent: #612bd3;
+    --nx-anim-hover-text: #ffffff;
+    --nx-cal-border: rgba(76,29,149,.30);
   }
 }
 
@@ -425,6 +431,89 @@
     outline: none;
     box-shadow: var(--nx-focus);
   }
+}
+
+/* From Uiverse.io by gharsh11032000 - https://uiverse.io/gharsh11032000/loud-chicken-53
+   MIT License, Copyright (c) gharsh11032000 (Harsh Gupta)
+   Adapted for NetAmplify: the generic "animated-button" class is scoped to
+   .nx-anim-btn (children .nx-arr-1/.nx-arr-2/.nx-circle/.nx-anim-text) to
+   avoid collisions with existing styles; the accent is driven by
+   --nx-anim-accent (brand violet by default — greenyellow is preserved as an
+   override: set --nx-anim-accent:#adff2f on an element to use it) so it
+   follows the app's conventions. Structure, animations and behaviour (circle
+   fill, arrow slide, pill -> 12px radius morph, 0.95 active scale) are
+   unchanged from the source. */
+.nx-anim-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 12px 32px;
+  border: 4px solid transparent;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  background-color: transparent;
+  border-radius: 100px;
+  color: var(--nx-anim-accent);
+  box-shadow: 0 0 0 2px var(--nx-anim-accent);
+  cursor: pointer;
+  overflow: hidden;
+  transition: all 0.6s cubic-bezier(0.23, 1, 0.32, 1);
+}
+.nx-anim-btn:disabled { color: var(--nx-text-muted); cursor: not-allowed; }
+.nx-anim-btn:disabled svg { fill: var(--nx-text-muted); }
+.nx-anim-btn svg {
+  position: absolute;
+  width: 24px;
+  fill: var(--nx-anim-accent);
+  z-index: 9;
+  transition: all 0.8s cubic-bezier(0.23, 1, 0.32, 1);
+}
+.nx-anim-btn .nx-arr-1 { right: 16px; }
+.nx-anim-btn .nx-arr-2 { left: -25%; }
+.nx-anim-btn .nx-circle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 20px;
+  height: 20px;
+  background-color: var(--nx-anim-accent);
+  border-radius: 50%;
+  opacity: 0;
+  transition: all 0.8s cubic-bezier(0.23, 1, 0.32, 1);
+}
+.nx-anim-btn .nx-anim-text {
+  position: relative;
+  z-index: 1;
+  transform: translateX(-12px);
+  transition: all 0.8s cubic-bezier(0.23, 1, 0.32, 1);
+}
+.nx-anim-btn:hover:not(:disabled) {
+  box-shadow: 0 0 0 12px transparent;
+  color: var(--nx-anim-hover-text);
+  border-radius: 12px;
+}
+.nx-anim-btn:hover:not(:disabled) .nx-arr-1 { right: -25%; }
+.nx-anim-btn:hover:not(:disabled) .nx-arr-2 { left: 16px; }
+.nx-anim-btn:hover:not(:disabled) .nx-anim-text { transform: translateX(12px); }
+.nx-anim-btn:hover:not(:disabled) svg { fill: var(--nx-anim-hover-text); }
+.nx-anim-btn:active:not(:disabled) {
+  scale: 0.95;
+  box-shadow: 0 0 0 4px var(--nx-anim-accent);
+}
+.nx-anim-btn:hover:not(:disabled) .nx-circle {
+  width: 220px;
+  height: 220px;
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nx-anim-btn,
+  .nx-anim-btn svg,
+  .nx-anim-btn .nx-circle,
+  .nx-anim-btn .nx-anim-text { transition-duration: .01ms; }
 }
 
 /* Tag chips — ported from postiz apps/frontend/src/app/global.scss (M6 tags

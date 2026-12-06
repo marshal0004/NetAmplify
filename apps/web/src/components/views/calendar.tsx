@@ -1088,12 +1088,12 @@ export const CalendarColumn: FC<{
   return (
     <div
       className={clsx(
-        'flex flex-col w-full min-h-full relative',
+        // M12: every day cell gets a visible border (past + future) so the
+        // calendar reads as a grid of distinct boxes against the animated bg.
+        'flex flex-col w-full min-h-full relative border border-nxCalBorder rounded-[8px]',
         isBeforeNow && 'repeated-strip',
         loading && 'animate-pulse',
-        isBeforeNow
-          ? 'cursor-not-allowed'
-          : 'border border-newTextColor/5 rounded-[8px]',
+        isBeforeNow && 'cursor-not-allowed',
       )}
       ref={drop as unknown as React.Ref<HTMLDivElement>}
     >

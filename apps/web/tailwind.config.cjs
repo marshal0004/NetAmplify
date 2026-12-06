@@ -84,6 +84,7 @@ module.exports = {
         nxHairline: 'var(--nx-hairline)',
         nxText: 'var(--nx-text)',
         nxTextMuted: 'var(--nx-text-muted)',
+        nxCalBorder: 'var(--nx-cal-border)',
         newBackdrop: 'var(--new-back-drop)',
         newSep: 'var(--new-sep)',
         newBorder: 'var(--new-border)',

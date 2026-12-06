@@ -49,6 +49,7 @@ import {
 } from '@/lib/platforms';
 import { PlatformIcon, isBrandMark } from '@/components/PlatformIcon';
 import { Input } from '@/components/ui/input';
+import { AnimatedButton } from '@/components/ui/animated-button';
 import { CrossIcon } from '@/components/ui/icons';
 import { Editor } from './editor';
 import { MediaStrip } from './media.strip';
@@ -879,17 +880,13 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
             </div>
           </div>
           <div className="pe-[20px] mobile:pe-0 flex items-center justify-end gap-[8px] flex-wrap">
-            <button
+            <AnimatedButton
               disabled={loading || connectionsLoading || selected.length === 0}
               onClick={() => publish()}
-              className="text-white text-[15px] font-[600] min-w-[160px] disabled:cursor-not-allowed disabled:opacity-50 outline-none gap-[8px] flex justify-center items-center h-[44px] rounded-[10px] bg-[#D82D7E] px-[20px] cursor-pointer focus:shadow-[0_0_0_2px_var(--new-btn-primary)]"
+              className="min-w-[160px]"
             >
-              {loading ? (
-                <div className="animate-spin h-[20px] w-[20px] border-4 border-white border-t-transparent rounded-full" />
-              ) : (
-                'Publish'
-              )}
-            </button>
+              {loading ? 'Publishing…' : 'Publish'}
+            </AnimatedButton>
           </div>
         </div>
       </div>
