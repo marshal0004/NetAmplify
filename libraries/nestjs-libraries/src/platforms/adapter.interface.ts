@@ -96,15 +96,28 @@ export type ErrorClass = 'AUTH' | 'RATE' | 'VALIDATION' | 'NETWORK' | 'QUOTA';
 /**
  * PublishError — thrown by `adapter.publish()` with a classified error class
  * so the worker can decide retry vs. permanent failure.
+ *
+ * postflare `ProviderError` parity (worker/providers/errors.ts):
+ *   `retryable` mirrors `ProviderError.retryable` (transient || rate_limit —
+ *   NetAmplify's NETWORK || RATE); `retryAfterSeconds` carries a
+ *   platform-suggested 429 Retry-After delay, honored by the worker's
+ *   delayed re-enqueue (postflare `step.sleep`).
  */
 export class PublishError extends Error {
   constructor(
     public readonly errorClass: ErrorClass,
     message: string,
-    public readonly cause?: unknown
+    public readonly cause?: unknown,
+    /** Platform-suggested delay in seconds (429 Retry-After), if the adapter parsed one. */
+    public readonly retryAfterSeconds?: number
   ) {
     super(message);
     this.name = 'PublishError';
+  }
+
+  /** Whether the publish may be retried (postflare `ProviderError.retryable`). */
+  get retryable(): boolean {
+    return this.errorClass === 'RATE' || this.errorClass === 'NETWORK';
   }
 }
 

@@ -13,7 +13,7 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { UsersService } from '@netamplify/nestjs-libraries/database/prisma/users/users.service';
 import { UserRepository } from '@netamplify/nestjs-libraries/database/prisma/users/users.repository';
 import { AuditLogService } from '@netamplify/nestjs-libraries/database/prisma/audit/audit.service';
-import { AuthController, AccountController } from '@netamplify/backend/api/routes/auth.controller';
+import { AuthController, AccountController, UserController } from '@netamplify/backend/api/routes/auth.controller';
 
 @Module({
   imports: [
@@ -26,7 +26,7 @@ import { AuthController, AccountController } from '@netamplify/backend/api/route
       },
     }),
   ],
-  controllers: [AuthController, AccountController],
+  controllers: [AuthController, AccountController, UserController],
   providers: [
     AuthService,
     LocalStrategy,

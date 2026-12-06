@@ -25,6 +25,11 @@ import {
 import type { Request } from 'express';
 import { AuthService, type AuditContext, type AuthResult } from '@netamplify/backend/services/auth/auth.service';
 import { JwtAuthGuard } from '@netamplify/backend/services/auth/guards/jwt-auth.guard';
+import { UserRepository } from '@netamplify/nestjs-libraries/database/prisma/users/users.repository';
+import {
+  TIMEZONE_SCHEMA,
+  EMAIL_NOTIFICATIONS_SCHEMA,
+} from '@netamplify/nestjs-libraries/validation/schemas';
 import { errorMapper, ServiceError } from '@netamplify/nestjs-libraries/services/error.mapper';
 
 /**
@@ -179,6 +184,68 @@ export class AccountController {
   async deleteAccount(@Req() req: Request): Promise<void> {
     try {
       await this._auth.deleteAccount(getUserId(req), getAuditContext(req));
+    } catch (e) {
+      throw errorMapper(e);
+    }
+  }
+}
+
+/**
+ * UserController — per-user settings (M9, postiz users.controller.ts pattern:
+ * POST /user/timezone + the email notification prefs).
+ *
+ *   POST /api/user/timezone      { timezoneName: string | null }
+ *   POST /api/user/notifications { sendSuccessEmails?, sendFailureEmails? }
+ */
+@Controller('api/user')
+@UseGuards(JwtAuthGuard)
+export class UserController {
+  constructor(@Inject(UserRepository) private readonly _users: UserRepository) {}
+
+  /**
+   * POST /api/user/timezone — save the user's IANA timezone (null = browser
+   * timezone, postiz TimezoneDto semantics). 200 { ok: true }
+   */
+  @Post('timezone')
+  @HttpCode(200)
+  async updateTimezone(@Body() body: unknown, @Req() req: Request): Promise<{ ok: true }> {
+    try {
+      const parsed = TIMEZONE_SCHEMA.safeParse(body);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0];
+        throw new ServiceError(
+          'VALIDATION_ERROR',
+          `Invalid timezone input: ${firstIssue?.message ?? 'unknown error'}`,
+        );
+      }
+      await this._users.updateTimezone(getUserId(req), parsed.data.timezoneName);
+      return { ok: true };
+    } catch (e) {
+      throw errorMapper(e);
+    }
+  }
+
+  /**
+   * POST /api/user/notifications — email notification prefs (postiz
+   * updateEmailNotifications). 200 { ok: true }
+   */
+  @Post('notifications')
+  @HttpCode(200)
+  async updateEmailNotifications(
+    @Body() body: unknown,
+    @Req() req: Request,
+  ): Promise<{ ok: true }> {
+    try {
+      const parsed = EMAIL_NOTIFICATIONS_SCHEMA.safeParse(body);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0];
+        throw new ServiceError(
+          'VALIDATION_ERROR',
+          `Invalid notification prefs: ${firstIssue?.message ?? 'unknown error'}`,
+        );
+      }
+      await this._users.updateEmailNotifications(getUserId(req), parsed.data);
+      return { ok: true };
     } catch (e) {
       throw errorMapper(e);
     }

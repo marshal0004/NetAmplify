@@ -20,6 +20,7 @@ import { ModeComponent } from './mode.component';
 import clsx from 'clsx';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth';
+import { NotificationBell } from './notification-bell';
 
 export const LayoutShell = ({ children }: { children: ReactNode }) => {
   const pathname = usePathname();
@@ -92,6 +93,7 @@ export const LayoutShell = ({ children }: { children: ReactNode }) => {
               <div className="hidden md:flex items-center text-[13px]">
                 {user.email}
               </div>
+              <NotificationBell />
               <div className="hover:text-newTextColor">
                 <ModeComponent />
               </div>

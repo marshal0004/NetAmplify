@@ -378,6 +378,52 @@ export const POST_RESCHEDULE_SCHEMA = z.object({
 });
 
 // ============================================================================
+// User settings (M9 — Postiz TimezoneDto + EmailNotificationsDto pattern)
+// ============================================================================
+
+/** IANA timezone validity check — the same `Intl.DateTimeFormat` probe
+ * postflare settings.ts uses server-side (lines 58-64). */
+export function isTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const TIMEZONE_SCHEMA = z.object({
+  // IANA name, or null to reset to the browser's timezone
+  // (postiz: "empty means the browser's timezone").
+  timezoneName: z
+    .string()
+    .refine(isTimezone, 'Unknown timezone — expected an IANA name like "Asia/Kolkata"')
+    .nullable(),
+});
+
+export const EMAIL_NOTIFICATIONS_SCHEMA = z.object({
+  sendSuccessEmails: z.boolean().optional(),
+  sendFailureEmails: z.boolean().optional(),
+});
+
+// ============================================================================
+// Developer API keys (M9 — postflare POST /keys pattern)
+// ============================================================================
+
+export const API_KEY_CREATE_SCHEMA = z.object({
+  name: z.string().trim().min(1, 'name is required').max(100, 'name is too long'),
+});
+
+// ============================================================================
+// Analytics (M9 — postflare analytics params)
+// ============================================================================
+
+export const ANALYTICS_REFRESH_SCHEMA = z.object({
+  postId: z.string().min(1, 'postId is required').max(64, 'postId is too long'),
+});
+
+
+// ============================================================================
 // Type exports (for use in controllers + services)
 // ============================================================================
 
@@ -399,3 +445,7 @@ export type TagUpdateInput = z.infer<typeof TAG_UPDATE_SCHEMA>;
 export type PostCardTagAttachInput = z.infer<typeof POSTCARD_TAG_ATTACH_SCHEMA>;
 export type PostRescheduleInput = z.infer<typeof POST_RESCHEDULE_SCHEMA>;
 export type GenerateAiContentInput = z.infer<typeof GENERATE_AI_CONTENT_SCHEMA>;
+export type TimezoneInput = z.infer<typeof TIMEZONE_SCHEMA>;
+export type EmailNotificationsInput = z.infer<typeof EMAIL_NOTIFICATIONS_SCHEMA>;
+export type ApiKeyCreateInput = z.infer<typeof API_KEY_CREATE_SCHEMA>;
+export type AnalyticsRefreshInput = z.infer<typeof ANALYTICS_REFRESH_SCHEMA>;

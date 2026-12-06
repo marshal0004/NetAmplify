@@ -27,6 +27,19 @@ import { resolvePublicMediaUrl, isVideoMedia, ensurePublicMediaUrl } from '../..
 const DEVTO_API_BASE = 'https://dev.to/api';
 
 /**
+ * Parse a Retry-After header (delay-seconds form; HTTP-date form is ignored —
+ * Dev.to sends seconds). Returns undefined when absent or unparseable.
+ * Shared by the adapter's 429 paths so the worker can honor the platform's
+ * suggested delay (postflare pending.retryAfterSeconds equivalent).
+ */
+function parseRetryAfterSeconds(resp: Response): number | undefined {
+  const raw = resp.headers.get('retry-after');
+  if (!raw) return undefined;
+  const seconds = Number(raw.trim());
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
+}
+
+/**
  * The shape of the credentials JSON blob stored encrypted in
  * Connection.credentialsCipher for Dev.to.
  */
@@ -86,7 +99,12 @@ export class DevtoAdapter implements PlatformAdapter {
       );
     }
     if (resp.status === 429) {
-      throw new PublishError('RATE', 'Dev.to is rate-limiting — try again in a moment');
+      throw new PublishError(
+        'RATE',
+        'Dev.to is rate-limiting — try again in a moment',
+        undefined,
+        parseRetryAfterSeconds(resp)
+      );
     }
     if (!resp.ok) {
       const text = await resp.text();
@@ -253,7 +271,12 @@ export class DevtoAdapter implements PlatformAdapter {
       );
     }
     if (resp.status === 429) {
-      throw new PublishError('RATE', 'Dev.to is rate-limiting — try again later');
+      throw new PublishError(
+        'RATE',
+        'Dev.to is rate-limiting — try again later',
+        undefined,
+        parseRetryAfterSeconds(resp)
+      );
     }
     if (resp.status === 422) {
       const text = await resp.text();

@@ -104,6 +104,13 @@ model User {
   passwordHash String
   name String
   role Role @default(USER)
+  /// IANA timezone the user picked in Settings (e.g. "Asia/Kolkata").
+  /// Null = the browser's timezone (Postiz `User.timezoneName` pattern).
+  timezoneName String?
+  /// Email notification prefs (Postiz `User.sendSuccessEmails` /
+  /// `sendFailureEmails`): gate which publish outcomes send email.
+  sendSuccessEmails Boolean @default(false)
+  sendFailureEmails Boolean @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -113,6 +120,8 @@ model User {
   posts Post[]
   auditLogs AuditLog[]
   tags Tag[]
+  notifications Notification[]
+  apiKeys ApiKey[]
 
   @@index([email])
 }
@@ -214,7 +223,10 @@ model Post {
   postCardId String
   postCard PostCard @relation(fields: [postCardId], references: [id], onDelete: Cascade)
 
-  requestId String? @unique // client idempotency key
+  requestId String? // client idempotency key — unique PER USER
+  // (a global unique would let any user's stale/foreign key collide with
+  // another user's publish and 500 the request; scoped uniqueness makes the
+  // idempotency check per-account, like every other user-owned column)
 
   // When the publish was scheduled for (M3 calendar reschedule).
   // Null when the post was published immediately. Additive column —
@@ -224,6 +236,7 @@ model Post {
   targets PostTarget[]
   createdAt DateTime @default(now())
 
+  @@unique([userId, requestId])
   @@index([userId, createdAt])
   @@index([postCardId])
 }
@@ -250,6 +263,13 @@ model PostTarget {
   attempts Int @default(0)
   publishedAt DateTime?
   updatedAt DateTime @updatedAt
+
+  /// Latest engagement metrics fetched from the platform (postflare
+  /// `posts.metrics` pattern) — JSON object of MetricValues, e.g.
+  /// {"likes": 12, "reposts": 3}. Null = never fetched / platform has none.
+  metrics Json?
+  /// When `metrics` was last fetched (drives the refresh cooldown).
+  metricsAt DateTime?
 
   @@index([postId])
   @@index([status])
@@ -323,4 +343,55 @@ model PostCardTag {
 
   @@id([postCardId, tagId])
   @@index([tagId])
+}
+
+// ============================================================================
+// Notifications (M9 — postiz `Notifications` pattern, per-user instead of
+// per-organization since NetAmplify is single-user)
+// ============================================================================
+
+/// One in-app notification row (publish success / failure / info).
+/// Created by the publish worker on each terminal target outcome; surfaced
+/// by the bell dropdown (GET /api/notifications/list marks all read).
+model Notification {
+  id String @id @default(cuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// success | fail | info (drives the bell row's icon/color)
+  type String @default("info")
+  /// One-line message shown in the bell (postiz `content`)
+  content String @db.VarChar(500)
+  /// Optional in-app link (e.g. the platform post permalink)
+  link String?
+  /// Set when the user opens the bell list (postiz marks read on fetch)
+  readAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, createdAt])
+}
+
+// ============================================================================
+// API keys (M9 — postflare `api_keys` pattern: only the SHA-256 hash is
+// stored; the raw token is returned ONCE at creation and never again)
+// ============================================================================
+
+/// A developer API key for the public automation API (/api/public/v1/*).
+/// `prefix` (first 7 chars, e.g. "na_1a2b") is display-only; `hash` is the
+/// SHA-256 hex of the full token and is the ONLY revocation-relevant data.
+model ApiKey {
+  id String @id @default(cuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name String @db.VarChar(100)
+  prefix String @db.VarChar(7)
+  hash String @unique
+  lastUsedAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
 }

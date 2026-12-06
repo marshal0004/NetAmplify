@@ -63,15 +63,15 @@ export class PostRepository {
   }
 
   /**
-   * Idempotency: lookup by requestId. If found, return existing Post.
+   * Idempotency: lookup by requestId scoped to the user (the unique
+   * constraint is @@unique([userId, requestId]) — a global one would 500 on
+   * cross-user key collisions). If found, return existing Post.
    * Per FR-012: "double-click publish creates ONE post (idempotency via
    * client request id)."
    */
   async findByRequestId(userId: string, requestId: string): Promise<Post | null> {
-    return this._prisma.post.findUnique({
-      where: { requestId },
-      // requestId is globally unique per schema, so we don't need userId in the where
-      // but we validate ownership separately.
+    return this._prisma.post.findFirst({
+      where: { requestId, userId },
     });
   }
 

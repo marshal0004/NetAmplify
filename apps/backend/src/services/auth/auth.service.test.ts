@@ -51,6 +51,9 @@ function makeMockUsersService(): MockUsers {
         passwordHash: data.passwordHash,
         name: data.name,
         role: 'USER', // M8: role is required on User since the Role enum was added
+        timezoneName: null, // M9: per-user IANA timezone (Settings → Timezone)
+        sendSuccessEmails: false, // M9: email notification prefs
+        sendFailureEmails: true,
         createdAt: now,
         updatedAt: now,
       };

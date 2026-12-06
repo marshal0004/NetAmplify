@@ -20,6 +20,7 @@ import {
 } from 'react';
 import { useRouter } from 'next/navigation';
 import { api, type User, ApiError } from './api';
+import { bootstrapUserTimezone } from './timezone';
 
 interface AuthContextType {
   user: User | null;
@@ -62,7 +63,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     api.auth
       .me(token)
-      .then((u) => setUser(u))
+      .then((u) => {
+        // postiz layout.component.tsx bootstrap: apply the saved timezone
+        // BEFORE anything renders a date (calendar, drawer, best-times).
+        bootstrapUserTimezone(u.timezoneName);
+        setUser(u);
+      })
       .catch(() => {
         clearCookie(COOKIE_NAME);
       })

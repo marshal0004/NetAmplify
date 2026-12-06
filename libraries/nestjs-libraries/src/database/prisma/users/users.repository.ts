@@ -105,6 +105,34 @@ export class UserRepository {
   }
 
   /**
+   * Update the user's IANA timezone (Postiz updateTimezone — users.repository
+   * lines 308-319). `null` clears the setting (= browser timezone). Caller
+   * validates the IANA name (TIMEZONE_SCHEMA) before calling.
+   */
+  async updateTimezone(userId: string, timezoneName: string | null): Promise<void> {
+    await this._prisma.user.update({
+      where: { id: userId },
+      data: { timezoneName },
+      select: { id: true },
+    });
+  }
+
+  /**
+   * Update the email notification prefs (Postiz updateEmailNotifications —
+   * per-type toggles that gate publish outcome emails).
+   */
+  async updateEmailNotifications(
+    userId: string,
+    prefs: { sendSuccessEmails?: boolean; sendFailureEmails?: boolean },
+  ): Promise<void> {
+    await this._prisma.user.update({
+      where: { id: userId },
+      data: prefs,
+      select: { id: true },
+    });
+  }
+
+  /**
    * Strip passwordHash from a User row before returning it to the API layer.
    * Pure function — no DB access.
    */

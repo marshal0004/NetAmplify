@@ -25,6 +25,11 @@ import { PostCardRepository } from '../database/prisma/postcards/postcards.repos
 import { ConnectionRepository } from '../database/prisma/connections/connections.repository';
 import { QuotaService } from '../database/prisma/quota/quota.service';
 import { AuditLogService } from '../database/prisma/audit/audit.service';
+import { NotificationsRepository } from '../database/prisma/notifications/notifications.repository';
+import { NotificationsService } from '../database/prisma/notifications/notifications.service';
+import { UserRepository } from '../database/prisma/users/users.repository';
+import { EmailService } from '../services/email.service';
+import { AnalyticsService } from '../platforms/analytics/analytics.service';
 
 @Global()
 @Module({
@@ -52,7 +57,12 @@ import { AuditLogService } from '../database/prisma/audit/audit.service';
     ConnectionRepository,
     QuotaService,
     AuditLogService,
+    NotificationsRepository,
+    NotificationsService,
+    UserRepository,
+    EmailService,
+    AnalyticsService,
   ],
-  exports: [BullModule, TokenVault],
+  exports: [BullModule, TokenVault, NotificationsService, AnalyticsService],
 })
 export class QueueModule {}

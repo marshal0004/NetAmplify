@@ -60,6 +60,11 @@ export interface User {
   name: string;
   /** 'ADMIN' when the account is an admin; missing/null = normal user (M8). */
   role?: string | null;
+  /** IANA timezone saved in Settings; null = browser timezone (M9). */
+  timezoneName?: string | null;
+  /** Email notification prefs (M9). */
+  sendSuccessEmails?: boolean;
+  sendFailureEmails?: boolean;
 }
 
 export interface Connection {
@@ -195,6 +200,56 @@ export interface AdminUser {
   email: string;
   name: string;
   role: string;
+  createdAt: string;
+}
+
+/** One in-app notification row (bell dropdown). */
+export interface NotificationItem {
+  id: string;
+  type: 'success' | 'fail' | 'info' | string;
+  content: string;
+  link?: string | null;
+  createdAt: string;
+}
+
+/** Engagement metrics bundle stored on a PostTarget (analytics). */
+export interface TargetMetrics {
+  targetId: string;
+  platform: string;
+  metrics: Record<string, number> | null;
+  metricsAt: string | null;
+  platformPostUrl: string | null;
+}
+
+export interface PostMetricsResponse {
+  postId: string;
+  targets: TargetMetrics[];
+}
+
+export interface AnalyticsSummary {
+  from: string;
+  to: string;
+  totals: {
+    posts: number;
+    success: number;
+    failed: number;
+    skipped: number;
+    engagements: number;
+  };
+  byPlatform: Array<{ platform: string; success: number; failed: number; engagements: number }>;
+}
+
+export interface AnalyticsRefreshResponse {
+  refreshed: Array<{ targetId: string; platform: string; metrics: Record<string, number> }>;
+  skipped: Array<{ targetId: string; platform: string; reason: string }>;
+}
+
+/** Display row of an API key (GET /api/api-keys — the hash is NEVER exposed). */
+export interface ApiKeyView {
+  id: string;
+  name: string;
+  prefix: string;
+  lastUsedAt: string | null;
   createdAt: string;
 }
 
@@ -463,5 +518,75 @@ export const api = {
     /** GET /api/admin/users — ADMIN only (403 for everyone else). */
     users: (token: string) =>
       apiFetch<AdminUser[]>('/api/admin/users', {}, token),
+  },
+  notifications: {
+    /** GET /api/notifications — unread count for the bell badge. */
+    unreadCount: (token: string) =>
+      apiFetch<{ total: number }>('/api/notifications', {}, token),
+    /** GET /api/notifications/list — latest; marks everything read. */
+    list: (token: string, take = 10) =>
+      apiFetch<{ notifications: NotificationItem[] }>(
+        `/api/notifications/list?take=${take}`,
+        {},
+        token,
+      ),
+  },
+  user: {
+    /** POST /api/user/timezone — save the IANA zone (null = browser zone). */
+    updateTimezone: (token: string, timezoneName: string | null) =>
+      apiFetch<{ ok: true }>('/api/user/timezone', {
+        method: 'POST',
+        body: JSON.stringify({ timezoneName }),
+      }, token),
+    /** POST /api/user/notifications — email notification prefs. */
+    updateEmailNotifications: (
+      token: string,
+      prefs: { sendSuccessEmails?: boolean; sendFailureEmails?: boolean },
+    ) =>
+      apiFetch<{ ok: true }>('/api/user/notifications', {
+        method: 'POST',
+        body: JSON.stringify(prefs),
+      }, token),
+  },
+  analytics: {
+    /** GET /api/analytics/summary — publish + engagement totals over a range. */
+    summary: (token: string, from?: string, to?: string) => {
+      const params = new URLSearchParams();
+      if (from) params.set('from', from);
+      if (to) params.set('to', to);
+      return apiFetch<AnalyticsSummary>(
+        `/api/analytics/summary?${params}`,
+        {},
+        token,
+      );
+    },
+    /** GET /api/posts/:id/metrics — stored per-target metrics. */
+    postMetrics: (token: string, postId: string) =>
+      apiFetch<PostMetricsResponse>(`/api/posts/${postId}/metrics`, {}, token),
+    /** POST /api/analytics/refresh — fetch fresh metrics (60s cooldown). */
+    refresh: (token: string, postId: string) =>
+      apiFetch<AnalyticsRefreshResponse>('/api/analytics/refresh', {
+        method: 'POST',
+        body: JSON.stringify({ postId }),
+      }, token),
+    capabilities: (token: string) =>
+      apiFetch<{ platforms: Array<{ platform: string; post: boolean; metrics: string[] }> }>(
+        '/api/analytics/capabilities',
+        {},
+        token,
+      ),
+  },
+  apiKeys: {
+    /** GET /api/api-keys — the user's keys (prefix display form only). */
+    list: (token: string) => apiFetch<ApiKeyView[]>('/api/api-keys', {}, token),
+    /** POST /api/api-keys — create; the raw token is returned EXACTLY ONCE. */
+    create: (token: string, name: string) =>
+      apiFetch<{ id: string; token: string }>('/api/api-keys', {
+        method: 'POST',
+        body: JSON.stringify({ name }),
+      }, token),
+    /** DELETE /api/api-keys/:id — revoke. */
+    remove: (token: string, id: string) =>
+      apiFetch<void>(`/api/api-keys/${id}`, { method: 'DELETE' }, token),
   },
 };

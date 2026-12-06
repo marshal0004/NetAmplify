@@ -729,6 +729,10 @@ function TargetCard({
   const [retrying, setRetrying] = useState(false);
   const [retryResult, setRetryResult] = useState<ActionResult | null>(null);
   const queuedAt = postDate(post);
+  const [metrics, setMetrics] = useState<Record<string, number> | null>(null);
+  const [metricsAt, setMetricsAt] = useState<string | null>(null);
+  const [metricsBusy, setMetricsBusy] = useState(false);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
 
   const retry = async () => {
     setRetrying(true);
@@ -739,6 +743,44 @@ function TargetCard({
     // show the requeued target (QUEUED) in the drawer; the 4s poll takes
     // over once it turns PUBLISHING.
     if (res.ok) refresh?.();
+  };
+
+  /**
+   * Load this target's stored engagement metrics (GET /api/posts/:id/metrics)
+   * — or fetch fresh ones when `force` (POST /api/analytics/refresh, 60s
+   * cooldown). Skips (not_supported / cooldown) surface as plain text, never
+   * fake numbers.
+   */
+  const loadMetrics = async (force: boolean) => {
+    setMetricsBusy(true);
+    setMetricsError(null);
+    try {
+      const token = getTokenCookie();
+      if (force) {
+        const res = await api.analytics.refresh(token!, post.id);
+        const own = res.refreshed.find((r) => r.targetId === target.id);
+        const skip = res.skipped.find((s) => s.targetId === target.id);
+        if (own) {
+          setMetrics(own.metrics);
+          setMetricsAt(new Date().toISOString());
+        } else {
+          setMetricsError(skip?.reason ?? 'No metrics fetched');
+        }
+      } else {
+        const res = await api.analytics.postMetrics(token!, post.id);
+        const own = res.targets.find((t) => t.targetId === target.id);
+        if (own) {
+          setMetrics(own.metrics);
+          setMetricsAt(own.metricsAt);
+        }
+      }
+    } catch (err) {
+      setMetricsError(
+        err instanceof Error ? err.message : 'Could not load metrics',
+      );
+    } finally {
+      setMetricsBusy(false);
+    }
   };
 
   // The publish-log timeline built from the data we have: when the job was
@@ -864,6 +906,38 @@ function TargetCard({
         >
           {retryResult.message}
         </p>
+      )}
+
+      {/* engagement metrics (M9): stored values + on-demand refresh for the
+          platforms whose APIs NetAmplify can query (Dev.to, Bluesky) */}
+      {target.status === 'SUCCESS' && (
+        <div className="flex flex-wrap items-center gap-x-[10px] gap-y-[6px] rounded-[8px] border border-newTableBorder bg-newBgColor px-[10px] py-[8px]">
+          {metrics && Object.keys(metrics).length > 0 ? (
+            Object.entries(metrics).map(([key, value]) => (
+              <span
+                key={key}
+                className="rounded-full bg-newColColor px-[8px] py-[2px] text-[12px] text-newTextColor"
+                title={metricsAt ? `Fetched ${dayjs(metricsAt).format('MMM D, HH:mm')}` : undefined}
+              >
+                {key}: <span className="font-[700]">{value}</span>
+              </span>
+            ))
+          ) : (
+            <span className="text-[12px] text-textItemBlur">
+              {metricsError ?? 'No engagement metrics loaded'}
+            </span>
+          )}
+          <span className="flex-1" />
+          <button
+            type="button"
+            onClick={() => void loadMetrics(metrics === null ? false : true)}
+            disabled={metricsBusy}
+            className="flex h-[26px] items-center gap-[6px] rounded-[6px] border border-newTableBorder px-[8px] text-[11px] font-[500] text-newTextColor transition hover:bg-boxHover disabled:opacity-50"
+            title="Fetch fresh engagement metrics from the platform"
+          >
+            {metricsBusy ? '…' : '↻'} {metrics ? 'Refresh' : 'Load'}
+          </button>
+        </div>
       )}
 
       {/* publish-log timeline: QUEUED → PUBLISHING → SUCCESS/FAILED */}

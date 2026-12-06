@@ -123,7 +123,9 @@ describe('Integration: Publish', () => {
         .set('Authorization', `Bearer ${token}`)
         .send({ webhookUrl: 'https://discord.com/api/webhooks/123/abc' });
 
-      const requestId = 'idempotency-test-123';
+      // unique per suite run — integration tests share one real database,
+      // and a persisted row from a previous run would collide with a fixed key
+      const requestId = `idempotency-test-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
       // First publish
       const res1 = await test.request.post(`/api/postcards/${postCardId}/publish`)
         .set('Authorization', `Bearer ${token}`)

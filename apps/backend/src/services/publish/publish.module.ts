@@ -5,6 +5,8 @@ import { Module } from '@nestjs/common';
 import { PublishController } from './publish.controller';
 import { PublishService } from './publish.service';
 import { PlaywrightPublishService } from './playwright-publish.service';
+import { NotificationsController } from '@netamplify/backend/api/routes/notifications.controller';
+import { AnalyticsController } from '@netamplify/backend/api/routes/analytics.controller';
 import { PostRepository, PostTargetRepository } from '@netamplify/nestjs-libraries/database/prisma/posts/posts.repository';
 import { PostCardRepository } from '@netamplify/nestjs-libraries/database/prisma/postcards/postcards.repository';
 import { ConnectionRepository } from '@netamplify/nestjs-libraries/database/prisma/connections/connections.repository';
@@ -18,7 +20,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 @Module({
   imports: [PlatformsModule, QueueModule, ConnectionsModule],
-  controllers: [PublishController],
+  controllers: [PublishController, NotificationsController, AnalyticsController],
   providers: [
     PublishService,
     PlaywrightPublishService,

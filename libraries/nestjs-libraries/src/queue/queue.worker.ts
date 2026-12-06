@@ -20,17 +20,24 @@
 //   NETWORK/5xx → backoff retry
 //   QUOTA (X budget) → SKIPPED with explanation
 
-import { Injectable, OnModuleInit, OnModuleDestroy, Logger, Inject } from '@nestjs/common';
+import { Injectable, OnModuleInit, OnModuleDestroy, Logger, Inject, Optional } from '@nestjs/common';
 import { Worker, type Job } from 'bullmq';
+import { Queue } from 'bullmq';
+import { InjectQueue } from '@nestjs/bullmq';
 import { PrismaService } from '../database/prisma/prisma.service';
 import { PostTargetRepository } from '../database/prisma/posts/posts.repository';
 import { PostCardRepository } from '../database/prisma/postcards/postcards.repository';
 import { ConnectionRepository } from '../database/prisma/connections/connections.repository';
 import { QuotaService } from '../database/prisma/quota/quota.service';
 import { AuditLogService } from '../database/prisma/audit/audit.service';
+import { NotificationsService } from '../database/prisma/notifications/notifications.service';
 import { TokenVault } from '../services/vault/token-vault';
 import { AdapterRegistry } from '../platforms/registry';
 import { PublishError, type AdapterCredentials } from '../platforms/adapter.interface';
+import {
+  classifyPublishError,
+  type PublishOutcome,
+} from '../platforms/publish-outcome';
 import { formatForPlatform, type FormatEnginePostCard } from '../format-engine';
 import { ioRedis } from '../redis/redis.service';
 import type { Platform } from '@prisma/client';
@@ -58,6 +65,8 @@ export class PublishWorker implements OnModuleInit, OnModuleDestroy {
     @Inject(AuditLogService) private readonly _audit: AuditLogService,
     @Inject(TokenVault) private readonly _vault: TokenVault,
     @Inject(AdapterRegistry) private readonly _adapters: AdapterRegistry,
+    @Optional() @Inject(NotificationsService) private readonly _notifications?: NotificationsService,
+    @Optional() @InjectQueue('publish') private readonly _publishQueue?: Queue,
   ) {}
 
   onModuleInit() {
@@ -102,13 +111,20 @@ export class PublishWorker implements OnModuleInit, OnModuleDestroy {
       const targetId = job?.data.postTargetId;
       const platform = job?.data.platform;
       const postCardId = job?.data.postCardId;
+      const userId = job?.data.userId;
       const attemptsMade = job?.attemptsMade ?? 0;
       const maxAttempts = job?.opts?.attempts ?? 1;
       const isFinal = attemptsMade >= maxAttempts;
+      // Classify the BullMQ-level failure for BOTH the log line and the
+      // terminal PostTarget write — previously this path hard-coded
+      // errorClass 'NETWORK' even for RATE errors, mislabeling the row the
+      // PostDrawer shows.
+      const errorClass =
+        err instanceof PublishError ? err.errorClass : 'UNKNOWN';
       this.logger.error(
         `Job ${job?.id} failed for target ${targetId} postCard ${postCardId} ` +
           `platform ${platform} attempt ${attemptsMade}/${maxAttempts}` +
-          `${isFinal ? ' (FINAL)' : ' (will retry)'}: ${err.message}`,
+          `${isFinal ? ' (FINAL)' : ' (will retry)'} errorClass=${errorClass}: ${err.message}`,
       );
       // RC-5: when BullMQ exhausts all retries on a RATE/NETWORK error,
       // processJob's catch rethrows (to trigger retry) but never marks the
@@ -120,13 +136,27 @@ export class PublishWorker implements OnModuleInit, OnModuleDestroy {
         void this._targets
           .updateStatus(targetId, 'FAILED', {
             error: `${platform ?? 'unknown'} publish failed after ${attemptsMade} attempts: ${err.message}`,
-            errorClass: 'NETWORK',
+            errorClass,
           })
           .catch((markErr) =>
             this.logger.error(
               `Failed to mark target ${targetId} as FAILED after final retry: ${markErr}`,
             ),
           );
+        // postiz inAppNotification on the terminal failure (type 'fail').
+        if (userId) {
+          void this._notifications
+            ?.inAppNotification(
+              userId,
+              `We couldn't post to ${platform}`,
+              `We couldn't post to ${platform}: ${err.message}`.slice(0, 500),
+              true,
+              'fail',
+            )
+            .catch((notifyErr) =>
+              this.logger.warn(`Failed notification for ${targetId}: ${notifyErr}`),
+            );
+        }
       }
     });
     this.logger.log('Publish worker started (concurrency=5)');
@@ -279,6 +309,19 @@ export class PublishWorker implements OnModuleInit, OnModuleDestroy {
         platform,
         metadata: { postTargetId, platformPostUrl: result.url },
       });
+      // postiz inAppNotification on the publish (type 'success', emailed only
+      // when the user's sendSuccessEmails pref is on).
+      void this._notifications
+        ?.inAppNotification(
+          userId,
+          `Your post has been published on ${platform}`,
+          `Your post has been published on ${platform}: ${result.url}`,
+          true,
+          'success',
+        )
+        .catch((notifyErr) =>
+          this.logger.warn(`Success notification failed for ${postTargetId}: ${notifyErr}`),
+        );
       return { success: true };
     } catch (e) {
       // 8. Log EVERY publish failure with full context — postcardId, platform,
@@ -291,54 +334,138 @@ export class PublishWorker implements OnModuleInit, OnModuleDestroy {
       // "I don't see so much error in backend".
       const errorClass = e instanceof PublishError ? e.errorClass : 'UNKNOWN';
       const errMsg = e instanceof Error ? e.message : String(e);
+      const attemptsMade = job.attemptsMade ?? 0;
+      const maxAttempts = job.opts?.attempts ?? 1;
       this.logger.error(
         `PublishFailed target=${postTargetId} postCard=${postCardId} platform=${platform} ` +
-          `attempt=${(job.attemptsMade ?? 0) + 1}/${job.opts?.attempts ?? 1} ` +
+          `attempt=${attemptsMade + 1}/${maxAttempts} ` +
           `errorClass=${errorClass}: ${errMsg}`,
       );
-      // Classify error per docs/03-ARCHITECTURE.md
-      if (e instanceof PublishError) {
-        switch (e.errorClass) {
-          case 'AUTH':
-            await this._connections.markRevoked(userId, platform);
-            await this._targets.updateStatus(postTargetId, 'FAILED', {
-              error: `${platform} connection revoked: ${e.message} — reconnect this platform`,
-              errorClass: 'AUTH',
-            });
-            await this._audit.log({
+      // Classify the failure through the postflare Outcome pipeline
+      // (publish-outcome.ts classifyPublishError) — the explicit
+      // retryable-vs-fatal decision, replacing the ad-hoc switch.
+      // (The ok:true arm is unreachable for a caught error, but the type
+      // demands the narrowing check before the action fields are read.)
+      const outcome: PublishOutcome = classifyPublishError(e, {
+        attempt: attemptsMade,
+        maxAttempts,
+      });
+      // `=== true` (not truthiness) because the repo typechecks with
+      // strictNullChecks:false, where truthiness checks don't narrow.
+      if (outcome.ok === true) {
+        return { success: true };
+      }
+
+      if (outcome.action === 'stale') {
+        // postflare `stale`: target changed under the job — abandon without
+        // touching it (a reschedule/cancel already wrote its own state).
+        this.logger.warn(`Target ${postTargetId} stale — abandoning attempt`);
+        return { success: false, skipped: true };
+      }
+
+      if (outcome.action === 'retry') {
+        // postflare `retry` with a platform-suggested delay: instead of
+        // rethrowing into BullMQ's fixed exponential backoff, re-enqueue a
+        // delayed job honoring the 429 Retry-After (postflare step.sleep).
+        // Only when the platform actually suggested one AND attempts remain —
+        // otherwise fall through to BullMQ's own backoff/exhaustion handling.
+        if (
+          outcome.retryAfterSeconds !== undefined &&
+          attemptsMade + 1 < maxAttempts &&
+          this._publishQueue
+        ) {
+          this.logger.warn(
+            `Target ${postTargetId} rate-limited — retrying in ${outcome.retryAfterSeconds}s (platform Retry-After)`,
+          );
+          await this._targets.updateStatus(postTargetId, 'QUEUED', {
+            error: `${platform} rate-limited — retrying in ${outcome.retryAfterSeconds}s`,
+            errorClass: 'RATE',
+          });
+          await this._publishQueue.add(
+            'publish',
+            job.data,
+            {
+              jobId: `${postTargetId}-retryafter-${attemptsMade + 1}`,
+              attempts: maxAttempts - (attemptsMade + 1),
+              backoff: { type: 'exponential', delay: 10_000 },
+              delay: outcome.retryAfterSeconds * 1000,
+            },
+          );
+          return { success: false, skipped: true };
+        }
+        // BullMQ auto-retries via `attempts: 3` config; throw to trigger retry
+        throw e;
+      }
+
+      // outcome.action === 'fail' — terminal. Write the classified status.
+      switch (outcome.errorClass) {
+        case 'AUTH':
+          await this._connections.markRevoked(userId, platform);
+          await this._targets.updateStatus(postTargetId, 'FAILED', {
+            error: `${platform} connection revoked: ${outcome.message} — reconnect this platform`,
+            errorClass: 'AUTH',
+          });
+          await this._audit.log({
+            userId,
+            action: 'TOKEN_FAIL',
+            platform,
+            metadata: { postTargetId, message: outcome.message },
+          });
+          void this._notifications
+            ?.inAppNotification(
               userId,
-              action: 'TOKEN_FAIL',
-              platform,
-              metadata: { postTargetId, message: e.message },
-            });
-            return { success: false }; // permanent — don't retry
-          case 'VALIDATION':
-            await this._targets.updateStatus(postTargetId, 'FAILED', {
-              error: `${platform} rejected: ${e.message}`,
-              errorClass: 'VALIDATION',
-            });
-            return { success: false }; // permanent
-          case 'QUOTA':
-            await this._targets.updateStatus(postTargetId, 'SKIPPED', {
-              error: `${platform} quota exhausted: ${e.message}`,
-              errorClass: 'QUOTA',
-            });
-            return { success: false, skipped: true }; // skipped (not retried)
-          case 'RATE':
-          case 'NETWORK':
-            // BullMQ auto-retries via `attempts: 3` config; throw to trigger retry
-            throw e;
-          default:
-            await this._targets.updateStatus(postTargetId, 'FAILED', {
-              error: `${platform} publish failed: ${e.message}`,
-              errorClass: e.errorClass,
-            });
-            return { success: false };
+              `Reconnect ${platform}`,
+              `We couldn't post to ${platform} because its connection was revoked: ${outcome.message}`.slice(0, 500),
+              true,
+              'info',
+            )
+            .catch((notifyErr) =>
+              this.logger.warn(`Reconnect notification failed for ${postTargetId}: ${notifyErr}`),
+            );
+          return { success: false }; // permanent — don't retry
+        case 'VALIDATION':
+          await this._targets.updateStatus(postTargetId, 'FAILED', {
+            error: `${platform} rejected: ${outcome.message}`,
+            errorClass: 'VALIDATION',
+          });
+          void this._notifications
+            ?.inAppNotification(
+              userId,
+              `We couldn't post to ${platform}`,
+              `We couldn't post to ${platform} — the platform rejected the content: ${outcome.message}`.slice(0, 500),
+              true,
+              'fail',
+            )
+            .catch((notifyErr) =>
+              this.logger.warn(`Failure notification failed for ${postTargetId}: ${notifyErr}`),
+            );
+          return { success: false }; // permanent
+        case 'QUOTA':
+          await this._targets.updateStatus(postTargetId, 'SKIPPED', {
+            error: `${platform} quota exhausted: ${outcome.message}`,
+            errorClass: 'QUOTA',
+          });
+          return { success: false, skipped: true }; // skipped (not retried)
+        default: {
+          // Exhausted retries or unknown terminal error.
+          await this._targets.updateStatus(postTargetId, 'FAILED', {
+            error: `${platform} publish failed: ${outcome.message}`,
+            errorClass: outcome.errorClass,
+          });
+          void this._notifications
+            ?.inAppNotification(
+              userId,
+              `We couldn't post to ${platform}`,
+              `We couldn't post to ${platform}: ${outcome.message}`.slice(0, 500),
+              true,
+              'fail',
+            )
+            .catch((notifyErr) =>
+              this.logger.warn(`Failure notification failed for ${postTargetId}: ${notifyErr}`),
+            );
+          return { success: false };
         }
       }
-      // Unknown error — log + rethrow for BullMQ retry
-      this.logger.error(`Unknown publish error for ${platform}: ${e}`);
-      throw e;
     }
   }
 }

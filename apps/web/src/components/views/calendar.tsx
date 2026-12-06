@@ -44,6 +44,7 @@ import isoWeek from 'dayjs/plugin/isoWeek';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
 import localizedFormat from 'dayjs/plugin/localizedFormat';
 import utcPlugin from 'dayjs/plugin/utc';
+import timezonePlugin from 'dayjs/plugin/timezone';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
 import { useDrag, useDrop, DndProvider } from 'react-dnd';
@@ -54,6 +55,7 @@ import useSWR from 'swr';
 import { useRouter } from 'next/navigation';
 import { api, type Connection } from '@/lib/api';
 import { getTokenCookie } from '@/lib/auth';
+import { getTimezone } from '@/lib/timezone';
 import { PLATFORMS, platformIcon, platformName } from '@/lib/platforms';
 import { isBrandMark, PlatformIcon } from '@/components/PlatformIcon';
 import { ChevronUpIcon, CrossIcon } from '@/components/ui/icons';
@@ -71,17 +73,22 @@ import {
 } from '@/lib/posts';
 
 // Extend dayjs with necessary plugins (postiz calendar.tsx:70-73 + the utc
-// plugin its set.timezone helper loaded).
+// plugin its set.timezone helper loaded). The timezone plugin powers the
+// user's saved IANA zone (Settings → Timezone): CalendarProvider re-seats
+// dayjs's default zone on mount, so newDayjs/fromUtc render in the user's
+// timezone — the postiz set.timezone behavior without its custom zoned plugin.
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
 dayjs.extend(localizedFormat);
 dayjs.extend(utcPlugin);
+dayjs.extend(timezonePlugin);
 dayjs.extend(isSameOrAfter);
 dayjs.extend(isSameOrBefore);
 
-// postiz set.timezone helpers — NetAmplify has no user-timezone setting, so
-// newDayjs is dayjs and fromUtc parses the backend's Z-suffixed ISO strings
-// into the local zone (what postiz's no-timezone branch does).
+// postiz set.timezone helpers — the user's saved IANA zone (Settings →
+// Timezone; lib/timezone.ts port) is re-seated as dayjs's default zone on
+// provider mount, so newDayjs parses/renders in the user's timezone and
+// fromUtc parses the backend's Z-suffixed ISO strings into it.
 const newDayjs = (config?: string | number | Dayjs | Date | null): Dayjs =>
   dayjs(config ?? undefined);
 const fromUtc = (config?: string | null): Dayjs => dayjs(config ?? undefined);
@@ -259,6 +266,12 @@ export const CalendarProvider: FC<{
   children: ReactNode;
 }> = ({ children }) => {
   const token = getTokenCookie();
+
+  // Render every date in the user's saved IANA zone (lib/timezone.ts —
+  // bootstrapped by AuthProvider before any (app) route mounts).
+  useEffect(() => {
+    dayjs.tz.setDefault(getTimezone());
+  }, []);
 
   // M5: the add/edit composer modal state (postiz opens the AddEditModal
   // from the calendar slots; the provider owns it so every cell reaches it)

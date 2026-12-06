@@ -395,6 +395,9 @@ export class AuthService {
     email: string;
     name: string;
     role: string;
+    timezoneName: string | null;
+    sendSuccessEmails: boolean;
+    sendFailureEmails: boolean;
   } | null> {
     const user = await this._users.findById(userId);
     if (!user) return null;
@@ -403,6 +406,9 @@ export class AuthService {
       email: user.email,
       name: user.name,
       role: user.role,
+      timezoneName: user.timezoneName,
+      sendSuccessEmails: user.sendSuccessEmails,
+      sendFailureEmails: user.sendFailureEmails,
     };
   }
 
