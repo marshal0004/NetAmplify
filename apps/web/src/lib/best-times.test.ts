@@ -11,6 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   PLATFORM_BEST_TIMES,
+  BEST_FOR_ALL,
   nextPeakDate,
   toDatetimeLocal,
 } from './best-times';
@@ -55,6 +56,48 @@ describe('PLATFORM_BEST_TIMES reference data', () => {
     expect(byPlatform.get('TWITTER')!.peakWindow).toBe('Wed 9 AM');
     expect(byPlatform.get('THREADS')!.peakWindow).toBe('Thu 9 AM');
     expect(byPlatform.get('TELEGRAM')!.peakWindow).toBe('Tue 2 PM');
+  });
+});
+
+describe('BEST_FOR_ALL cross-platform overlap slot', () => {
+  it('is the researched Wed-12-PM overlap and does not collide with per-platform rows', () => {
+    expect(BEST_FOR_ALL.platform).toBe('_ALL');
+    expect(PLATFORM_BEST_TIMES.every((r) => r.platform !== BEST_FOR_ALL.platform)).toBe(
+      true,
+    );
+    expect(BEST_FOR_ALL.peakWindow).toBe('Wed 12 PM');
+    expect(BEST_FOR_ALL.bestDays).toBe('Tue–Wed');
+    expect(BEST_FOR_ALL.bestTimes).toBe('12–6 PM');
+    expect(BEST_FOR_ALL.peak).toEqual({ day: 3, hour: 12 }); // Wednesday noon
+  });
+
+  it('has valid machine day/hour values like every per-platform row', () => {
+    expect(BEST_FOR_ALL.peak.day).toBeGreaterThanOrEqual(0);
+    expect(BEST_FOR_ALL.peak.day).toBeLessThanOrEqual(6);
+    expect(BEST_FOR_ALL.peak.hour).toBeGreaterThanOrEqual(0);
+    expect(BEST_FOR_ALL.peak.hour).toBeLessThanOrEqual(23);
+  });
+
+  it('its peak date math is future-safe like the per-platform peaks', () => {
+    const nows = [
+      new Date(2026, 11, 5, 0, 0),
+      new Date(2026, 11, 5, 23, 59),
+      new Date(2027, 0, 15, 8, 15),
+    ];
+    for (const now of nows) {
+      const d = nextPeakDate(BEST_FOR_ALL.peak.day, BEST_FOR_ALL.peak.hour, now);
+      expect(d.getTime()).toBeGreaterThan(now.getTime());
+      expect(d.getDay()).toBe(3); // always lands on a Wednesday
+      expect(d.getHours()).toBe(12);
+    }
+  });
+
+  it('rolls to next week when Wednesday noon just passed', () => {
+    // Sat Dec 5 2026 13:00 → next Wednesday is Dec 9.
+    const d = nextPeakDate(BEST_FOR_ALL.peak.day, BEST_FOR_ALL.peak.hour,
+      new Date(2026, 11, 5, 13, 0));
+    expect(d.getDate()).toBe(9);
+    expect(d.getDay()).toBe(3);
   });
 });
 

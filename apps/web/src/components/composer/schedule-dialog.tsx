@@ -26,6 +26,7 @@ import { PlatformIcon } from '@/components/PlatformIcon';
 import { CrossIcon } from '@/components/ui/icons';
 import {
   PLATFORM_BEST_TIMES,
+  BEST_FOR_ALL,
   nextPeakDate,
   toDatetimeLocal,
 } from '@/lib/best-times';
@@ -95,6 +96,11 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
     }
     return best;
   }, [relevantRows]);
+
+  // One schedule time is shared by every platform in the fan-out — with 2+
+  // platforms no single per-platform peak is "the" right answer, so surface
+  // the researched cross-platform overlap slot ("Best for all") instead.
+  const showBestForAll = relevantRows.length >= 2;
 
   if (!open) return null;
 
@@ -207,22 +213,38 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
             {/* Best-times reference table (only the platforms in this post) */}
             {relevantRows.length > 0 && (
               <div className="mt-[12px] rounded-[10px] border border-newTableBorder overflow-hidden">
-                <div className="px-[12px] py-[8px] bg-newBgColor border-b border-newTableBorder flex items-center justify-between gap-[8px]">
+                <div className="px-[12px] py-[8px] bg-newBgColor border-b border-newTableBorder flex items-center justify-between gap-[8px] flex-wrap">
                   <span className="text-[11px] font-[700] uppercase tracking-wide text-textItemBlur">
                     Best times to post
                   </span>
-                  {soonestPeak && (
+                  {showBestForAll ? (
                     <button
                       type="button"
                       onClick={() =>
-                        applyPeak(soonestPeak.row.peak.day, soonestPeak.row.peak.hour)
+                        applyPeak(BEST_FOR_ALL.peak.day, BEST_FOR_ALL.peak.hour)
                       }
-                      className="text-[11px] font-[600] text-[#612BD3] hover:text-[#622FF6] cursor-pointer whitespace-nowrap"
-                      title={`Pre-fill the next peak slot (${soonestPeak.row.name} ${soonestPeak.row.peakWindow})`}
+                      className="flex items-center gap-[5px] text-[11px] font-[700] text-white bg-[#612BD3] hover:bg-[#622FF6] rounded-full px-[10px] py-[3px] cursor-pointer whitespace-nowrap transition-colors"
+                      title={`Pre-fill the cross-platform overlap slot (next ${BEST_FOR_ALL.peakWindow}, covers all ${relevantRows.length} selected platforms)`}
                     >
-                      Soonest peak: {soonestPeak.row.name}{' '}
-                      {toDatetimeLocal(soonestPeak.at)}
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M12 2l2.9 6.3 6.9.7-5.2 4.6 1.5 6.8L12 16.9 5.9 20.4l1.5-6.8L2.2 9l6.9-.7L12 2z" />
+                      </svg>
+                      Best for all: {BEST_FOR_ALL.peakWindow}
                     </button>
+                  ) : (
+                    soonestPeak && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyPeak(soonestPeak.row.peak.day, soonestPeak.row.peak.hour)
+                        }
+                        className="text-[11px] font-[600] text-[#612BD3] hover:text-[#622FF6] cursor-pointer whitespace-nowrap"
+                        title={`Pre-fill the next peak slot (${soonestPeak.row.name} ${soonestPeak.row.peakWindow})`}
+                      >
+                        Soonest peak: {soonestPeak.row.name}{' '}
+                        {toDatetimeLocal(soonestPeak.at)}
+                      </button>
+                    )
                   )}
                 </div>
                 <div className="overflow-x-auto">
@@ -236,6 +258,46 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
                       </tr>
                     </thead>
                     <tbody>
+                      {/* Cross-platform overlap row — only meaningful when
+                          this post fans out to multiple platforms. */}
+                      {showBestForAll && (
+                        <tr
+                          key={BEST_FOR_ALL.platform}
+                          className="border-t border-newTableBorder bg-[#612BD3]/5"
+                        >
+                          <td className="px-[12px] py-[7px]">
+                            <span className="flex items-center gap-[7px] text-newTextColor font-[700]">
+                              <span className="flex w-[16px] h-[16px] items-center justify-center rounded-[4px] bg-[#612BD3] text-white">
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                  <path d="M12 2l2.9 6.3 6.9.7-5.2 4.6 1.5 6.8L12 16.9 5.9 20.4l1.5-6.8L2.2 9l6.9-.7L12 2z" />
+                                </svg>
+                              </span>
+                              {BEST_FOR_ALL.name}
+                              <span className="font-[400] text-[11px] text-textItemBlur">
+                                (covers all {relevantRows.length})
+                              </span>
+                            </span>
+                          </td>
+                          <td className="px-[12px] py-[7px] text-textItemBlur whitespace-nowrap">
+                            {BEST_FOR_ALL.bestDays}
+                          </td>
+                          <td className="px-[12px] py-[7px] text-textItemBlur whitespace-nowrap">
+                            {BEST_FOR_ALL.bestTimes}
+                          </td>
+                          <td className="px-[12px] py-[7px] whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                applyPeak(BEST_FOR_ALL.peak.day, BEST_FOR_ALL.peak.hour)
+                              }
+                              title={`Pre-fill the next ${BEST_FOR_ALL.peakWindow} (cross-platform overlap, ${BEST_FOR_ALL.bestDays} ${BEST_FOR_ALL.bestTimes})`}
+                              className="font-[700] text-white bg-[#612BD3] hover:bg-[#622FF6] cursor-pointer rounded-full px-[9px] py-[2px] transition-colors"
+                            >
+                              {BEST_FOR_ALL.peakWindow}
+                            </button>
+                          </td>
+                        </tr>
+                      )}
                       {relevantRows.map((row) => (
                         <tr
                           key={row.platform}
@@ -275,7 +337,12 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
                 </div>
                 <p className="px-[12px] py-[7px] text-[11px] text-textItemBlur border-t border-newTableBorder leading-[1.4]">
                   Times are in your local timezone. Click a peak window to
-                  pre-fill the picker with its next occurrence.
+                  pre-fill the picker with its next occurrence. Posting to
+                  multiple platforms? "Best for all" is the researched
+                  cross-platform overlap slot (Tue–Wed 12–6 PM, Sprout Social
+                  ~2B-engagement study + Buffer 52M-post study) — one time
+                  that lands inside every selected platform's high-engagement
+                  band.
                 </p>
               </div>
             )}

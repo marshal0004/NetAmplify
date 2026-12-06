@@ -117,6 +117,37 @@ export const PLATFORM_BEST_TIMES: PlatformBestTime[] = [
 ];
 
 /**
+ * The "Best For All" slot — the single cross-platform time to offer when a
+ * post fans out to MULTIPLE platforms at once and the user must pick ONE
+ * schedule time that works reasonably for every selected platform.
+ *
+ * Grounded in published cross-platform research, not invented:
+ *  - Sprout Social 2026 engagement study (~2B engagements, ~307k profiles,
+ *    Nov 2025–Feb 2026): the overall best times across ALL platforms combined
+ *    are Tuesdays and Wednesdays 12–6 PM local; midweek is the strongest band
+ *    and Sunday the worst.
+ *    https://sproutsocial.com/insights/best-times-to-post-on-social-media
+ *  - Buffer 2026 study (52M+ posts) independently finds Wednesday the
+ *    strongest day across most platforms it tracks.
+ *    https://buffer.com/resources/best-time-to-post-social-media
+ *
+ * Wed 12 PM (noon, local) sits inside Sprout's all-platform window (12–6 PM),
+ * inside LinkedIn's Tue–Thu 11 AM–5 PM band, within ~3h of the X / Facebook /
+ * Threads morning peaks, one hour before Telegram's 1–4 PM band, and lands on
+ * the per-platform peak DAY (Wednesday) shared by Facebook, X, LinkedIn and
+ * Discord. It is guidance — single-platform posts still get better results
+ * from that platform's own peak slot, so this row only shows for 2+ platforms.
+ */
+export const BEST_FOR_ALL: PlatformBestTime = {
+  platform: '_ALL',
+  name: 'Best for all',
+  bestDays: 'Tue–Wed',
+  bestTimes: '12–6 PM',
+  peakWindow: 'Wed 12 PM',
+  peak: { day: 3, hour: 12 },
+};
+
+/**
  * Compute the NEXT occurrence of a peak slot (day-of-week + hour, local
  * time) strictly in the future. If today is that day-of-week and the hour
  * has not passed yet, today is used; otherwise the following week's slot.
