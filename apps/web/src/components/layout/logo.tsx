@@ -3,9 +3,10 @@
 // NetAmplify Web — sidebar logo.
 //
 // Ported from postiz apps/frontend/src/components/new-layout/logo.tsx
-// (a 40px mark + wordmark link home). Adaptation: postiz ships its own
-// logo.svg; NetAmplify uses a text mark (letter N on the primary token) —
-// no image asset exists for the brand yet.
+// (a 40px mark + wordmark link home). The mark is now the animated
+// NetAmplify SVG (public/netamplify-logo.svg — draw-in N, popping nodes,
+// expanding rings, 7s loop); SVG CSS animations run inside <img>, so
+// no inline-SVG machinery is needed here.
 
 import Link from 'next/link';
 
@@ -16,9 +17,13 @@ export const Logo = () => {
       className="flex flex-col gap-[2px] items-center"
       aria-label="NetAmplify home"
     >
-      <div className="w-[40px] h-[40px] rounded-[10px] bg-btnPrimary flex items-center justify-center">
-        <span className="text-btnText text-[20px] font-[800] leading-none">N</span>
-      </div>
+      <img
+        src="/netamplify-logo.svg"
+        alt="NetAmplify logo"
+        width={40}
+        height={40}
+        className="w-[40px] h-[40px] rounded-[10px]"
+      />
       <div className="text-[9px] font-[600] text-textItemBlur text-center leading-[1.1]">
         NetAmplify
       </div>

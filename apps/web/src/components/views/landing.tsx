@@ -178,9 +178,13 @@ export function Landing() {
  <header className="nav">
  <div className="wrap">
  <a className="brand" href="#top">
- <span className="pi" style={{ ['--c']: 'var(--grad)', ['--f']: '#fff', width: 30, height: 30, borderRadius: 9 } as Vars}>
- <b aria-hidden="true">N</b>
- </span>
+ <img
+ src="/netamplify-logo.svg"
+ alt="NetAmplify logo"
+ width={30}
+ height={30}
+ style={{ width: 30, height: 30, borderRadius: 9 } as Vars}
+ />
  NetAmplify
  </a>
  <nav>
