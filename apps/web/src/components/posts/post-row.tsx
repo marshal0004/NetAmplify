@@ -65,7 +65,7 @@ export function PostRow({
   return (
     <div
       className={clsx(
-        'group flex items-start gap-[10px] px-[10px] py-[10px] transition rounded-[10px] hover:bg-boxHover',
+        'group flex items-start gap-[10px] px-[10px] py-[10px] transition border-b border-nxHairline last:border-b-0 hover:bg-boxHover',
         className,
       )}
     >

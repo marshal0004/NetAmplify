@@ -880,9 +880,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = (props) => {
           </div>
           <div className="pe-[20px] mobile:pe-0 flex items-center justify-end gap-[8px] flex-wrap">
             <button
-              disabled={loading || connectionsLoading}
+              disabled={loading || connectionsLoading || selected.length === 0}
               onClick={() => publish()}
-              className="text-white text-[15px] font-[600] min-w-[160px] disabled:cursor-not-allowed disabled:opacity-80 outline-none gap-[8px] flex justify-center items-center h-[44px] rounded-[8px] bg-[#D82D7E] px-[20px] cursor-pointer"
+              className="text-white text-[15px] font-[600] min-w-[160px] disabled:cursor-not-allowed disabled:opacity-50 outline-none gap-[8px] flex justify-center items-center h-[44px] rounded-[10px] bg-[#D82D7E] px-[20px] cursor-pointer focus:shadow-[0_0_0_2px_var(--new-btn-primary)]"
             >
               {loading ? (
                 <div className="animate-spin h-[20px] w-[20px] border-4 border-white border-t-transparent rounded-full" />

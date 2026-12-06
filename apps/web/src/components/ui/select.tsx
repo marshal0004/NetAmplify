@@ -89,7 +89,7 @@ export const Select: FC<SelectProps> = ({
         aria-label={ariaLabel}
         disabled={disabled}
         onClick={() => setOpen(!open)}
-        className="w-full flex items-center gap-[10px] min-h-[40px] px-[12px] py-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner text-start hover:border-newTextColor/60 disabled:cursor-not-allowed"
+        className="w-full flex items-center gap-[10px] min-h-[40px] px-[12px] py-[8px] rounded-[10px] border border-nxBorder bg-nxSurface2 text-start hover:border-newTextColor/60 disabled:cursor-not-allowed focus:outline-none focus:border-btnPrimary focus:shadow-[0_0_0_2px_var(--new-btn-primary)]"
       >
         <div className="flex-1 min-w-0 flex items-center gap-[8px]">
           {selected?.icon}
@@ -111,7 +111,7 @@ export const Select: FC<SelectProps> = ({
       {open && (
         <div
           role="listbox"
-          className="mt-[4px] absolute z-[100] w-full flex flex-col p-[4px] rounded-[8px] border border-newTableBorder bg-newBgColorInner max-h-[320px] overflow-y-auto shadow-menu"
+          className="mt-[4px] absolute z-[100] w-full flex flex-col p-[4px] rounded-[14px] border border-nxBorder bg-nxSurface1 max-h-[320px] overflow-y-auto shadow-menu"
         >
           {options.map((option) => (
             <button

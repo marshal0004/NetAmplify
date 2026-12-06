@@ -7,6 +7,9 @@ const backend = process.env.BACKEND_INTERNAL_URL || 'http://localhost:3000';
 
 const nextConfig: NextConfig = {
   allowedDevOrigins: ['*.ngrok-free.dev', '*.ngrok-free.app'],
+  // M12: kill the floating Next.js dev indicator badge (the "N" pill that sat
+  // over the bottom of the sidebar and covered the Settings label).
+  devIndicators: false,
   async rewrites() {
     return [
       { source: '/api/:path*', destination: `${backend}/api/:path*` },

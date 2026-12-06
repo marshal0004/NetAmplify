@@ -23,7 +23,7 @@ import {
 } from '@/lib/timezone';
 
 const inputClass =
-  'mt-[6px] w-full rounded-[8px] border border-newTableBorder bg-newBgColor px-[12px] py-[8px] text-[14px] text-newTextColor placeholder:text-textItemBlur focus:border-btnPrimary focus:outline-none';
+  'mt-[6px] w-full rounded-[10px] border border-nxBorder bg-nxSurface2 px-[12px] py-[8px] text-[14px] text-newTextColor placeholder:text-textItemBlur focus:border-btnPrimary focus:outline-none focus:shadow-[0_0_0_2px_var(--new-btn-primary)]';
 
 // postiz metric.component.tsx: the list has names that aren't IANA timezones
 // — filter with the same Intl probe the backend uses.
@@ -179,11 +179,11 @@ export function SettingsView() {
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-[16px] overflow-y-auto bg-newBgColor p-[20px] mobile:p-[12px]">
-      <h1 className="text-[24px] font-[600] text-newTextColor">Settings</h1>
+    <div className="flex flex-1 flex-col gap-[16px] overflow-y-auto bg-newBgColor w-full max-w-[1280px] mx-auto p-[24px] mobile:p-[16px]">
+      {/* M12: header <Title/> is the H1 ("Settings"); no duplicate. */}
 
       {/* Profile */}
-      <section className="flex flex-col gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[20px]">
+      <section className="flex flex-col gap-[12px] rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[20px]">
         <h2 className="text-[16px] font-[600] text-newTextColor">Profile</h2>
         <div>
           <label
@@ -233,7 +233,7 @@ export function SettingsView() {
       </section>
 
       {/* Timezone (postiz metric.component.tsx picker) */}
-      <section className="flex flex-col gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[20px]">
+      <section className="flex flex-col gap-[12px] rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[20px]">
         <h2 className="text-[16px] font-[600] text-newTextColor">Timezone</h2>
         <p className="text-[12px] text-textItemBlur">
           Used to render every date (calendar, scheduling, analytics) in your
@@ -270,7 +270,7 @@ export function SettingsView() {
       </section>
 
       {/* Email notification prefs (postiz EmailNotificationsDto) */}
-      <section className="flex flex-col gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[20px]">
+      <section className="flex flex-col gap-[12px] rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[20px]">
         <h2 className="text-[16px] font-[600] text-newTextColor">
           Email notifications
         </h2>
@@ -313,7 +313,7 @@ export function SettingsView() {
       </section>
 
       {/* Developer API keys (postflare settings.ts keys panel) */}
-      <section className="flex flex-col gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[20px]">
+      <section className="flex flex-col gap-[12px] rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[20px]">
         <h2 className="text-[16px] font-[600] text-newTextColor">
           Developer API keys
         </h2>
@@ -354,7 +354,7 @@ export function SettingsView() {
             <p className="text-[12px] font-[600] text-newTextColor">
               Copy your key now — it will never be shown again:
             </p>
-            <code className="mt-[6px] block break-all rounded-[6px] bg-newBgColor px-[10px] py-[8px] text-[12px] text-newTextColor">
+            <code className="mt-[6px] block break-all rounded-[6px] bg-nxSurface2 px-[10px] py-[8px] text-[12px] text-newTextColor">
               {createdToken}
             </code>
             <button
@@ -419,7 +419,7 @@ export function SettingsView() {
       </section>
 
       {/* Trust & Security */}
-      <section className="flex flex-col gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[20px]">
+      <section className="flex flex-col gap-[12px] rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[20px]">
         <h2 className="text-[16px] font-[600] text-newTextColor">
           Trust &amp; Security
         </h2>

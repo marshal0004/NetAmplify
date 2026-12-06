@@ -17,17 +17,21 @@ import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTheme } from '@/lib/theme';
 
+// M12 density-based assignment (see bgsetup.md + the senior-designer spec):
+// full-coverage styles for dense data tabs (the bg shows through the gaps
+// between cards/rows), centre-focused styles for sparse tabs. Heavy styles
+// (vortex-disc, warp-tunnel, light-streams) are kept OFF long scrolling pages.
 const BG_MAP: Record<string, string> = {
-  '/dashboard': 'orbit-core',
-  '/calendar': 'neon-circuit',
-  '/history': 'svg-waves',
-  '/connections': 'glow-network',
-  '/settings': 'hex-pulse',
-  '/analytics': 'galaxy-spiral',
-  '/tags': 'neon-waves',
-  '/compose': 'aurora-ribbons',
+  '/dashboard': 'neon-waves', // full-coverage, light
+  '/calendar': 'neon-circuit', // full-coverage, light (reference tab — keep)
+  '/history': 'hex-pulse', // full-coverage, medium (dense list)
+  '/connections': 'orbit-core', // centre-focused, sparse
+  '/settings': 'galaxy-spiral', // remaining style, medium
+  '/analytics': 'glow-network', // full-coverage, medium (charts + table)
+  '/tags': 'svg-waves', // centre-focused, lightest (sparse)
+  '/compose': 'aurora-ribbons', // full-coverage, medium (reference tab — keep)
 };
-const DEFAULT_BG = 'orbit-core';
+const DEFAULT_BG = 'neon-waves';
 
 declare global {
   interface Window {

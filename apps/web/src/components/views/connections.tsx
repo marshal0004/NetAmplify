@@ -370,7 +370,7 @@ export function ConnectionsView() {
 
   return (
     <div className="flex flex-1 min-h-0 bg-newBgColor overflow-y-auto">
-      <div className="w-full max-w-[1100px] mx-auto p-[20px] mobile:p-[12px] flex flex-col gap-[20px]">
+      <div className="w-full max-w-[1280px] mx-auto p-[24px] mobile:p-[16px] flex flex-col gap-[20px]">
         {/* Header */}
         <div>
           <h1 className="text-[24px] mobile:text-[20px] font-[600] text-newTextColor">
@@ -449,7 +449,7 @@ export function ConnectionsView() {
               <div
                 key={platform.id}
                 className={clsx(
-                  'relative overflow-hidden rounded-[12px] border bg-newBgColorInner p-[16px]',
+                  'relative overflow-hidden rounded-[14px] border bg-newBgColorInner p-[16px]',
                   isConnected
                     ? 'border-green-500/20'
                     : 'border-newTableBorder',

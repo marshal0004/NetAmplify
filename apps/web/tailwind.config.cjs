@@ -75,6 +75,15 @@ module.exports = {
         modalCustom: 'var(--color-modalCustom)',
 
         newBgColor: 'var(--new-bgColor)',
+        // M12 surface-system tokens — bg-nxSurface1 / bg-nxSurface2 /
+        // border-nxBorder / text-nxText / text-nxTextMuted utilities.
+        nxSurface1: 'var(--nx-surface-1)',
+        nxSurface2: 'var(--nx-surface-2)',
+        nxEditor: 'var(--nx-editor)',
+        nxBorder: 'var(--nx-border)',
+        nxHairline: 'var(--nx-hairline)',
+        nxText: 'var(--nx-text)',
+        nxTextMuted: 'var(--nx-text-muted)',
         newBackdrop: 'var(--new-back-drop)',
         newSep: 'var(--new-sep)',
         newBorder: 'var(--new-border)',

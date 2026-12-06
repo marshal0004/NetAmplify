@@ -911,7 +911,7 @@ function TargetCard({
       {/* engagement metrics (M9): stored values + on-demand refresh for the
           platforms whose APIs NetAmplify can query (Dev.to, Bluesky) */}
       {target.status === 'SUCCESS' && (
-        <div className="flex flex-wrap items-center gap-x-[10px] gap-y-[6px] rounded-[8px] border border-newTableBorder bg-newBgColor px-[10px] py-[8px]">
+        <div className="flex flex-wrap items-center gap-x-[10px] gap-y-[6px] rounded-[8px] border border-nxBorder bg-nxSurface1 px-[10px] py-[8px]">
           {metrics && Object.keys(metrics).length > 0 ? (
             Object.entries(metrics).map(([key, value]) => (
               <span

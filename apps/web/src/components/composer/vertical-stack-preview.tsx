@@ -210,7 +210,7 @@ const StackCard: React.FC<{
             onChange={(e) => onTitleChange(e.target.value)}
             maxLength={100}
             placeholder={title || 'Shared post title…'}
-            className="w-full min-h-[36px] px-[10px] py-[6px] rounded-[6px] border border-newTableBorder bg-newBgColor text-[13px] text-newTextColor focus:outline-none focus:border-btnPrimary"
+            className="w-full min-h-[36px] px-[10px] py-[6px] rounded-[6px] border border-nxBorder bg-nxSurface2 text-[13px] text-newTextColor focus:outline-none focus:border-btnPrimary focus:shadow-[0_0_0_2px_var(--new-btn-primary)]"
           />
         </div>
         <label className="text-[12px] font-[600] text-newTextColor">
@@ -220,7 +220,7 @@ const StackCard: React.FC<{
           value={body}
           onChange={(e) => onBodyChange(e.target.value)}
           rows={Math.min(8, Math.max(3, Math.ceil(body.length / 60)))}
-          className="w-full px-[10px] py-[8px] rounded-[8px] border border-newTableBorder bg-newBgColor text-[13px] text-newTextColor leading-[1.5] resize-y focus:outline-none focus:border-btnPrimary scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
+          className="w-full px-[10px] py-[8px] rounded-[8px] border border-nxBorder bg-nxSurface2 text-[13px] text-newTextColor leading-[1.5] resize-y focus:outline-none focus:border-btnPrimary focus:shadow-[0_0_0_2px_var(--new-btn-primary)] scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
           placeholder="Tweak the AI copy for this platform…"
         />
         <div className="flex flex-col gap-[4px]">
@@ -239,7 +239,7 @@ const StackCard: React.FC<{
               )
             }
             placeholder="webdev, buildinpublic"
-            className="w-full min-h-[36px] px-[10px] py-[6px] rounded-[6px] border border-newTableBorder bg-newBgColor text-[13px] text-newTextColor focus:outline-none focus:border-btnPrimary"
+            className="w-full min-h-[36px] px-[10px] py-[6px] rounded-[6px] border border-nxBorder bg-nxSurface2 text-[13px] text-newTextColor focus:outline-none focus:border-btnPrimary focus:shadow-[0_0_0_2px_var(--new-btn-primary)]"
           />
           {tags.length > 0 && (
             <div className="flex flex-wrap gap-[4px] mt-[2px]">

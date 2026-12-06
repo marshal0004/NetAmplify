@@ -116,7 +116,7 @@ function ModalShell({ title, onClose, children }: ModalShellProps) {
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="relative flex w-full max-w-[400px] flex-col gap-[16px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[20px] shadow-2xl"
+        className="relative flex w-full max-w-[400px] flex-col gap-[16px] rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[20px] shadow-2xl"
       >
         <div className="flex items-center justify-between gap-[12px]">
           <div className="text-[16px] font-[600] text-newTextColor">
@@ -384,16 +384,12 @@ export function TagsView() {
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto bg-newBgColor">
-      <div className="w-full max-w-[1100px] mx-auto p-[20px] mobile:p-[12px] flex flex-col gap-[20px]">
+      <div className="w-full max-w-[1280px] mx-auto p-[24px] mobile:p-[16px] flex flex-col gap-[20px]">
         <div className="flex flex-wrap items-end justify-between gap-[12px]">
-          <div>
-            <h1 className="text-[24px] mobile:text-[20px] font-[600] text-newTextColor">
-              Tags
-            </h1>
-            <p className="mt-[4px] text-[13px] text-textItemBlur">
-              Color-coded labels for your PostCards.
-            </p>
-          </div>
+          {/* M12: header <Title/> is the H1 ("Tags"); keep only subtitle. */}
+          <p className="text-[13px] text-textItemBlur">
+            Color-coded labels for your PostCards.
+          </p>
           {/* the postiz "Add New Tag" button (popover variant: bg-[#612BD3]) */}
           <button
             type="button"
@@ -425,7 +421,9 @@ export function TagsView() {
           </div>
         )}
 
-        <div className="overflow-hidden rounded-[12px] border border-newTableBorder bg-newBgColorInner">
+        {/* M12: no mega card around the list — rows are transparent with 1px
+            hairline dividers + Surface-2 hover (matches History). */}
+        <div className="flex flex-col">
           {isLoading ? (
             // skeleton rows (the app's bg-newSettings pulse pattern)
             <div className="flex flex-col">
@@ -467,7 +465,7 @@ export function TagsView() {
               {tags.map((tag) => (
                 <div
                   key={tag.id}
-                  className="flex min-h-[56px] items-center gap-[12px] border-b border-newTableBorder px-[12px] py-[10px] last:border-b-0 mobile:flex-wrap"
+                  className="flex min-h-[56px] items-center gap-[12px] border-b border-nxHairline px-[12px] py-[10px] last:border-b-0 mobile:flex-wrap transition hover:bg-boxHover"
                 >
                   <TagChip tag={tag} />
                   {tag.postCardIds && (

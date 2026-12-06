@@ -60,34 +60,22 @@ ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip, Legend);
 const WEEKS = 8;
 
 /**
- * The Postiz categorical chart slots, with the exact per-theme hex values
- * of --new-chart-1..6 read from apps/web/src/app/globals.css. SUCCESS uses
- * slot 1, FAILED slot 2, SKIPPED slot 5 (the slots postiz validates its
- * chart palettes against --new-table-header).
+ * M12: brand chart palette — cyan → violet → magenta gradient (no default
+ * blue). Mirrors --new-chart-1..6 in globals.css. SUCCESS = cyan (slot 0),
+ * SKIPPED = violet (slot 1), FAILED = pink (slot 3) — three distinct brand
+ * hues for the stacked breakdown. The weekly chart cycles the whole gradient
+ * across its bars.
  */
+const BRAND = ['#22d3ee', '#8b5cf6', '#d946ef', '#ec4899', '#a855f7', '#06b6d4'];
 const CHART_SLOTS = {
-  dark: [
-    '#338ced', // --new-chart-1
-    '#e76624', // --new-chart-2
-    '#00a888', // --new-chart-3
-    '#d28e05', // --new-chart-4
-    '#e24d8b', // --new-chart-5
-    '#0aac23', // --new-chart-6
-  ],
-  light: [
-    '#257de0', // --new-chart-1
-    '#f47230', // --new-chart-2
-    '#00b894', // --new-chart-3
-    '#f2a600', // --new-chart-4
-    '#ee7fac', // --new-chart-5
-    '#008a17', // --new-chart-6
-  ],
+  dark: BRAND,
+  light: BRAND,
 } as const;
 
 const STATUS_COLORS = {
-  SUCCESS: 0, // chart slot 1
-  FAILED: 1, // chart slot 2
-  SKIPPED: 4, // chart slot 5
+  SUCCESS: 0, // cyan
+  SKIPPED: 1, // violet
+  FAILED: 3, // pink
 } as const;
 
 type FinalStatus = 'SUCCESS' | 'FAILED' | 'SKIPPED';
@@ -135,11 +123,13 @@ function aggregateRows(posts: CalendarPost[]): PlatformRow[] {
 function postizChartChrome(mode: 'dark' | 'light') {
   const dark = mode === 'dark';
   return {
-    text: dark ? '#999999' : '#777b7f',
-    grid: dark ? '#2b2b2b' : '#e7e9eb',
-    tooltipBg: dark ? '#1e1d1d' : '#ffffff',
-    tooltipTitle: dark ? '#ffffff' : '#000000',
-    tooltipBody: dark ? '#9c9c9c' : '#777b7f',
+    // M12: text + tooltip use the NX surface-system text tokens; gridlines
+    // are faint (.15) so the animated bg reads through the chart plot area.
+    text: dark ? '#aab2dd' : '#4b5380',
+    grid: dark ? 'rgba(255,255,255,.15)' : 'rgba(76,29,149,.15)',
+    tooltipBg: dark ? 'rgba(12,16,44,.95)' : 'rgba(255,255,255,.95)',
+    tooltipTitle: dark ? '#f2f4ff' : '#0b1030',
+    tooltipBody: dark ? '#aab2dd' : '#4b5380',
   };
 }
 
@@ -223,6 +213,7 @@ export function AnalyticsView() {
       },
       y: {
         beginAtZero: true,
+        title: { display: true, text: 'Posts published', color: chrome.text },
         grid: { color: chrome.grid },
         border: { display: false },
         ticks: { color: chrome.text, precision: 0 },
@@ -306,24 +297,24 @@ export function AnalyticsView() {
   if (isLoading) {
     return (
       <div className="flex-1 min-h-0 overflow-y-auto bg-newBgColor">
-        <div className="w-full max-w-[1100px] mx-auto p-[20px] mobile:p-[12px] flex flex-col gap-[20px]">
+        <div className="w-full max-w-[1280px] mx-auto p-[24px] mobile:p-[16px] flex flex-col gap-[20px]">
           <div className="h-[24px] w-[160px] rounded-[6px] bg-newSettings animate-pulse" />
           <div className="grid gap-[16px] grid-cols-2 md:grid-cols-4">
             {Array.from({ length: 4 }, (_, i) => (
               <div
                 key={i}
-                className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px]"
+                className="rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[16px]"
               >
                 <div className="h-[13px] w-[110px] rounded-[4px] bg-newSettings animate-pulse" />
                 <div className="mt-[12px] h-[28px] w-[70px] rounded-[6px] bg-newSettings animate-pulse" />
               </div>
             ))}
           </div>
-          <div className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px]">
+          <div className="rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[16px]">
             <div className="h-[15px] w-[180px] rounded-[4px] bg-newSettings animate-pulse" />
             <div className="mt-[16px] h-[240px] rounded-[8px] bg-newSettings animate-pulse" />
           </div>
-          <div className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px]">
+          <div className="rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[16px]">
             <div className="h-[15px] w-[200px] rounded-[4px] bg-newSettings animate-pulse" />
             <div className="mt-[16px] h-[220px] rounded-[8px] bg-newSettings animate-pulse" />
           </div>
@@ -335,10 +326,8 @@ export function AnalyticsView() {
   if (error) {
     return (
       <div className="flex-1 min-h-0 overflow-y-auto bg-newBgColor">
-        <div className="w-full max-w-[1100px] mx-auto p-[20px] mobile:p-[12px] flex flex-col gap-[20px]">
-          <h1 className="text-[24px] mobile:text-[20px] font-[600] text-newTextColor">
-            Analytics
-          </h1>
+        <div className="w-full max-w-[1280px] mx-auto p-[24px] mobile:p-[16px] flex flex-col gap-[20px]">
+          {/* M12: header <Title/> is the H1 ("Analytics"); no duplicate. */}
           <div
             role="alert"
             className="rounded-[8px] border border-red-400/40 bg-red-400/10 p-[14px] text-[13px] leading-[1.5] text-red-400"
@@ -355,11 +344,9 @@ export function AnalyticsView() {
     // HONEST EMPTY STATE — no posts/targets at all, no fake numbers, no charts
     return (
       <div className="flex-1 min-h-0 overflow-y-auto bg-newBgColor">
-        <div className="w-full max-w-[1100px] mx-auto p-[20px] mobile:p-[12px] flex flex-col gap-[20px]">
-          <h1 className="text-[24px] mobile:text-[20px] font-[600] text-newTextColor">
-            Analytics
-          </h1>
-          <div className="flex flex-col items-center justify-center gap-[8px] rounded-[12px] border border-newTableBorder bg-newBgColorInner px-[16px] py-[64px] text-center">
+        <div className="w-full max-w-[1280px] mx-auto p-[24px] mobile:p-[16px] flex flex-col gap-[20px]">
+          {/* M12: header <Title/> is the H1 ("Analytics"); no duplicate. */}
+          <div className="flex flex-col items-center justify-center gap-[8px] rounded-[14px] border border-newTableBorder bg-newBgColorInner px-[16px] py-[64px] text-center">
             <p className="text-[15px] font-[600] text-newTextColor">
               No publish data yet — schedule your first post
             </p>
@@ -383,7 +370,7 @@ export function AnalyticsView() {
   // real data
 
   const card = (label: string, value: number) => (
-    <div className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[8px]">
+    <div className="rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[8px]">
       <div className="text-[13px] text-textItemBlur">{label}</div>
       <div className="text-[28px] font-[600] text-newTextColor leading-none">
         {value}
@@ -394,20 +381,16 @@ export function AnalyticsView() {
   return (
     <div className="flex-1 min-h-0 overflow-y-auto bg-newBgColor">
       <div className="w-full max-w-[1100px] mx-auto p-[20px] mobile:p-[12px] flex flex-col gap-[20px]">
-        <div>
-          <h1 className="text-[24px] mobile:text-[20px] font-[600] text-newTextColor">
-            Analytics
-          </h1>
-          <p className="mt-[4px] text-[13px] text-textItemBlur">
-            Publish results per platform — {posts.length} post
-            {posts.length === 1 ? '' : 's'}, {targetsTotal} target
-            {targetsTotal === 1 ? '' : 's'} across the 10 platforms
-            {connections
-              ? ` (${connectedCount}/10 connected)`
-              : ''}
-            .
-          </p>
-        </div>
+        {/* M12: header <Title/> is the H1 ("Analytics"); keep only subtitle. */}
+        <p className="text-[13px] text-textItemBlur">
+          Publish results per platform — {posts.length} post
+          {posts.length === 1 ? '' : 's'}, {targetsTotal} target
+          {targetsTotal === 1 ? '' : 's'} across the 10 platforms
+          {connections
+            ? ` (${connectedCount}/10 connected)`
+            : ''}
+          .
+        </p>
 
         {/* overview cards (M3 dashboard pattern) */}
         <div className="grid gap-[16px] grid-cols-2 md:grid-cols-4">
@@ -418,7 +401,7 @@ export function AnalyticsView() {
         </div>
 
         {/* published over time (last 8 weeks) */}
-        <div className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
+        <div className="rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
           <div className="flex items-center justify-between gap-[12px]">
             <h2 className="text-[15px] font-[600] text-newTextColor">
               Published over time
@@ -438,8 +421,8 @@ export function AnalyticsView() {
                     {
                       label: 'Published posts',
                       data: weekly.map((b) => b.count),
-                      backgroundColor: slots[STATUS_COLORS.SUCCESS],
-                      borderRadius: 4,
+                      backgroundColor: weekly.map((_, i) => slots[i % slots.length]),
+                      borderRadius: 6,
                       maxBarThickness: 40,
                     },
                   ],
@@ -458,7 +441,7 @@ export function AnalyticsView() {
         </div>
 
         {/* per-platform breakdown: counts + horizontal stacked chart */}
-        <div className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
+        <div className="rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
           <h2 className="text-[15px] font-[600] text-newTextColor">
             Per-platform breakdown
           </h2>
@@ -534,7 +517,7 @@ export function AnalyticsView() {
                         label,
                         data: withTargets.map((r) => r.counts[status]),
                         backgroundColor: slots[STATUS_COLORS[status]],
-                        borderRadius: 4,
+                        borderRadius: 6,
                         maxBarThickness: 24,
                       })),
                     }}

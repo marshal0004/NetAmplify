@@ -230,10 +230,75 @@ export const Editor: FC<{
         id={id}
       >
         <div className="relative cursor-text flex flex-1 flex-col">
+          {/* M12: toolbar moved ABOVE the editor as a distinct bar with a 1px
+              bottom hairline (was below a collapsing flex-1 spacer, which made
+              it butt into / overlap the editor text). On mobile it still
+              floats fixed above the on-screen keyboard when the editor is
+              active. nxEditor (.88/.92) is more opaque than Surface-2 so the
+              editor + toolbar read as solid surfaces, not "fully transparent". */}
+          <div
+            className={clsx(
+              'flex gap-[5px] mobile:gap-[4px] bg-nxEditor rounded-t-[10px] border-b border-nxBorder px-[10px] py-[6px] cursor-default',
+              active
+                ? clsx(
+                    'post-toolbar mobile:fixed mobile:bottom-0 mobile:inset-x-0 mobile:items-center mobile:px-[16px] mobile:py-[12px] mobile:bg-nxEditor',
+                    'mobile:z-[440]'
+                  )
+                : 'mobile:hidden'
+            )}
+            style={active && keyboard ? { bottom: keyboard } : undefined}
+          >
+            <UText editor={editorRef?.current?.editor} currentValue={props.value!} />
+            <BoldText
+              editor={editorRef?.current?.editor}
+              currentValue={props.value!}
+            />
+            <ItalicText
+              editor={editorRef?.current?.editor}
+              currentValue={props.value!}
+            />
+            <AComponent
+              editor={editorRef?.current?.editor}
+              currentValue={props.value!}
+            />
+            <Bullets
+              editor={editorRef?.current?.editor}
+              currentValue={props.value!}
+            />
+            <HeadingComponent
+              editor={editorRef?.current?.editor}
+              currentValue={props.value!}
+            />
+            <ImageComponent
+              editor={editorRef?.current?.editor}
+              currentValue={props.value!}
+            />
+            <InformationComponent
+              chars={chars}
+              totalChars={valueWithoutHtml.length}
+              totalAllowedChars={
+                totalChars ??
+                chars?.[current] ??
+                selectedIntegrations
+                  .map((p) => chars?.[p.id] || 0)
+                  .filter((v) => v > 0)
+                  .sort((a, b) => a - b)[0] ??
+                0
+              }
+              isPicture={!!isPicture}
+              text={valueWithoutHtml}
+              current={current}
+              selectedIntegrations={selectedIntegrations}
+            />
+            {toolBarEnd}
+          </div>
+          {/* editor below — flex-1 fills the area, own padding, solid nxEditor
+              surface. Clicks on empty space focus the end (focusOnEmpty on the
+              outer wrapper handles that); the old flex-1 spacer is dropped. */}
           <div
             onFocus={onActive}
             className={clsx(
-              'px-[10px] pt-[10px] bg-newBgColorInner rounded-t-[6px] relative z-[99]',
+              'px-[10px] pt-[10px] pb-[12px] bg-nxEditor rounded-b-[10px] flex-1 flex flex-col relative z-[99]',
               'mobile:px-0 mobile:pt-0',
               !active && 'mobile:text-textItemBlur'
             )}
@@ -247,74 +312,7 @@ export const Editor: FC<{
               ref={editorRef}
             />
           </div>
-          <div
-            className="bg-newBgColorInner flex-1 mobile:hidden"
-            onClick={() => {
-              if (editorRef?.current?.editor?.isFocused) {
-                return;
-              }
-              editorRef?.current?.editor?.commands?.focus('end');
-            }}
-          />
-          <div className="flex flex-col mobile:pt-[16px]">
-            <div
-              className={clsx(
-                'flex gap-[5px] mobile:gap-[4px] bg-newBgColorInner rounded-b-[6px] cursor-default',
-                active
-                  ? clsx(
-                      'post-toolbar mobile:fixed mobile:bottom-0 mobile:inset-x-0 mobile:items-center mobile:px-[16px] mobile:py-[12px] mobile:bg-newBgColorInner',
-                      'mobile:z-[440]'
-                    )
-                  : 'mobile:hidden'
-              )}
-              style={active && keyboard ? { bottom: keyboard } : undefined}
-            >
-              <UText editor={editorRef?.current?.editor} currentValue={props.value!} />
-              <BoldText
-                editor={editorRef?.current?.editor}
-                currentValue={props.value!}
-              />
-              <ItalicText
-                editor={editorRef?.current?.editor}
-                currentValue={props.value!}
-              />
-              <AComponent
-                editor={editorRef?.current?.editor}
-                currentValue={props.value!}
-              />
-              <Bullets
-                editor={editorRef?.current?.editor}
-                currentValue={props.value!}
-              />
-              <HeadingComponent
-                editor={editorRef?.current?.editor}
-                currentValue={props.value!}
-              />
-              <ImageComponent
-                editor={editorRef?.current?.editor}
-                currentValue={props.value!}
-              />
-              <InformationComponent
-                chars={chars}
-                totalChars={valueWithoutHtml.length}
-                totalAllowedChars={
-                  totalChars ??
-                  chars?.[current] ??
-                  selectedIntegrations
-                    .map((p) => chars?.[p.id] || 0)
-                    .filter((v) => v > 0)
-                    .sort((a, b) => a - b)[0] ??
-                  0
-                }
-                isPicture={!!isPicture}
-                text={valueWithoutHtml}
-                current={current}
-                selectedIntegrations={selectedIntegrations}
-              />
-              {toolBarEnd}
-            </div>
-            <div className="mobile:hidden">{childButton}</div>
-          </div>
+          <div className="mobile:hidden">{childButton}</div>
         </div>
       </div>
     </div>

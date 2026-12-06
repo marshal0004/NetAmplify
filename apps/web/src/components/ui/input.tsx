@@ -33,7 +33,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           id={inputId}
           ref={ref}
           className={clsx(
-            'w-full min-h-[40px] px-[12px] py-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner text-[14px] text-newTextColor placeholder:text-textItemBlur focus:outline-none focus:border-btnPrimary',
+            'w-full min-h-[40px] px-[12px] py-[8px] rounded-[10px] border border-nxBorder bg-nxSurface2 text-[14px] text-newTextColor placeholder:text-textItemBlur focus:outline-none focus:border-btnPrimary focus:shadow-[0_0_0_2px_var(--new-btn-primary)]',
             error && 'border-red-500',
             className,
           )}

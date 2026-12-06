@@ -234,7 +234,7 @@ export const MediaStrip: React.FC<MediaStripProps> = (props) => {
                   setDropActive(false);
                 }}
                 className={clsx(
-                  'group relative h-[72px] w-[72px] cursor-grab overflow-hidden rounded-[8px] border bg-newBgColor',
+                  'group relative h-[72px] w-[72px] cursor-grab overflow-hidden rounded-[8px] border border-nxBorder bg-nxSurface1',
                   dragIdx === i && 'opacity-40',
                   overIdx === i && dragIdx !== null && dragIdx !== i
                     ? 'border-[1.5px] border-btnPrimary'
@@ -303,7 +303,7 @@ export const MediaStrip: React.FC<MediaStripProps> = (props) => {
             {Array.from({ length: uploadingCount }).map((_, i) => (
               <div
                 key={`uploading-${i}`}
-                className="flex h-[72px] w-[72px] items-center justify-center rounded-[8px] border border-newTableBorder bg-newBgColor"
+                className="flex h-[72px] w-[72px] items-center justify-center rounded-[8px] border border-nxBorder bg-nxSurface1"
               >
                 <div className="animate-spin h-[18px] w-[18px] border-[3px] border-btnPrimary border-t-transparent rounded-full" />
               </div>

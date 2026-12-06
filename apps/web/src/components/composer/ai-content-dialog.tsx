@@ -198,7 +198,7 @@ export const AiContentDialog: React.FC<AiContentDialogProps> = ({
               <button
                 type="button"
                 onClick={handleSame}
-                className="text-left rounded-[12px] border border-newTableBorder bg-newBgColor p-[16px] hover:border-[#A3A3A3] transition-colors cursor-pointer"
+                className="text-left rounded-[14px] border border-nxBorder bg-nxSurface1 p-[16px] hover:border-[#A3A3A3] transition-colors cursor-pointer"
               >
                 <div className="flex items-start gap-[12px]">
                   <div className="flex w-[36px] h-[36px] shrink-0 items-center justify-center rounded-[8px] bg-newColColor text-textItemBlur">

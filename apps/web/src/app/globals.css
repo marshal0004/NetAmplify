@@ -48,113 +48,141 @@
  * inherits the new palette with no component edits required. */
 :root {
   .dark {
+    /* M12 surface-system rework: --new-bgColor (page canvas) is transparent so
+       the fixed .nx-bg shows through the content area; --new-bgColorInner is
+       Surface-1 (translucent cards/panels); text/border/hover tokens aligned
+       to the senior-designer spec. Token NAMES are unchanged so every Tailwind
+       utility (bg-newBgColor / bg-newBgColorInner / border-newTableBorder /
+       text-newTextColor …) inherits the new palette with no component edit for
+       the bulk of cards. Inputs are moved to Surface-2 explicitly (ui/input,
+       ui/select, settings inputClass, composer editor) — see those files. */
     --new-back-drop: #000000;
-    --new-settings: rgba(22,24,29,.4);
-    --new-border: #363a44;
-    --new-bgColor: #0b0c0f;
-    --new-bgColorInner: rgba(22,24,29,.4);
-    --new-sep: #23262d;
-    --new-bgLineColor: #111317;
+    --new-settings: rgba(12,16,44,.50);
+    --new-border: rgba(255,255,255,.10);
+    --new-bgColor: transparent;
+    --new-bgColorInner: rgba(12,16,44,.50);
+    --new-sep: rgba(255,255,255,.10);
+    --new-bgLineColor: rgba(255,255,255,.04);
     --new-textItemFocused: #a78bfa;
-    --new-textItemBlur: #8b909a;
-    --new-boxFocused: #1e1b2e;
-    --new-textColor: 240 241 244;
-    --new-blockSeparator: #1e2026;
-    --new-btn-simple: #1c1f26;
-    --new-btn-text: #f2f3f5;
+    --new-textItemBlur: #aab2dd;
+    --new-boxFocused: rgba(124,58,237,.20);
+    --new-textColor: 242 244 255;
+    --new-blockSeparator: rgba(255,255,255,.08);
+    --new-btn-simple: rgba(8,10,30,.60);
+    --new-btn-text: #f2f4ff;
     --new-btn-primary: #7c3aed;
     --new-ai-btn: #e84a93;
-    --new-box-hover: #1a1c22;
-    --new-table-border: #30343c;
-    --new-table-header: #14161b;
-    --new-table-text: #8b909a;
+    --new-box-hover: rgba(8,10,30,.60);
+    --new-table-border: rgba(255,255,255,.10);
+    --new-table-header: rgba(12,16,44,.50);
+    --new-table-text: #aab2dd;
     --new-table-text-focused: #e84a93;
-    --new-small-strips: #14161b;
-    --new-big-strips: #0e1014;
-    /* categorical chart slots, in this order (validated on --new-table-header) */
-    --new-chart-1: #4f9cf8;
-    --new-chart-2: #f08a4b;
-    --new-chart-3: #2ec9a6;
-    --new-chart-4: #e0a23a;
-    --new-chart-5: #ec6fa6;
-    --new-chart-6: #4fd06a;
-    --new-col-color: #1a1c22;
+    --new-small-strips: rgba(12,16,44,.30);
+    --new-big-strips: rgba(12,16,44,.30);
+    /* brand chart gradient: cyan → violet → magenta (no default blue) */
+    --new-chart-1: #22d3ee;
+    --new-chart-2: #8b5cf6;
+    --new-chart-3: #d946ef;
+    --new-chart-4: #ec4899;
+    --new-chart-5: #a855f7;
+    --new-chart-6: #06b6d4;
+    --new-col-color: rgba(255,255,255,.06);
     --new-menu-dots: #6b7280;
-    --new-menu-hover: #f2f3f5;
-    --menu-shadow: 0 8px 30px 0 rgba(0, 0, 0, 0.5),
-      0 2px 10px 0 rgba(0, 0, 0, 0.35);
+    --new-menu-hover: #f2f4ff;
+    --menu-shadow: 0 8px 30px rgba(76,29,149,.08);
     --popup-color: rgba(28, 31, 38, 0.6);
     --border-preview: transparent;
     --preview-box-shadow: none;
-    --card-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.5),
-      0 2px 6px -2px rgba(0, 0, 0, 0.35);
-    --linkedin-border: #2e3438;
-    --linkedin-bg: #1b1f23;
+    --card-shadow: 0 8px 30px rgba(76,29,149,.08);
+    --linkedin-border: rgba(255,255,255,.10);
+    --linkedin-bg: rgba(12,16,44,.50);
     --linkedin-text: #c6c7c8;
-    --facebook-bg: #242526;
-    --facebook-bg-comment: #333334;
-    --instagram-bg: #0b1014;
-    --tiktok-item-bg: #2a2a2a;
+    --facebook-bg: rgba(12,16,44,.50);
+    --facebook-bg-comment: rgba(8,10,30,.60);
+    --instagram-bg: rgba(12,16,44,.50);
+    --tiktok-item-bg: rgba(12,16,44,.50);
     --tiktok-item-icon-bg: #FFF;
-    --youtube-bg: #0F0F0F;
+    --youtube-bg: rgba(12,16,44,.50);
     --youtube-button: #F1F1F1;
-    --youtube-action-color: #272727;
-    --youtube-svg-border: #A0A0A0;
+    --youtube-action-color: rgba(8,10,30,.60);
+    --youtube-svg-border: rgba(255,255,255,.10);
+    /* NX surface system tokens */
+    --nx-surface-1: rgba(12,16,44,.50);
+    --nx-surface-2: rgba(8,10,30,.60);
+    --nx-editor: rgba(8,10,30,.88);
+    --nx-border: rgba(255,255,255,.10);
+    --nx-hairline: rgba(255,255,255,.08);
+    --nx-shadow: 0 8px 30px rgba(76,29,149,.08);
+    --nx-text: #f2f4ff;
+    --nx-text-muted: #aab2dd;
+    --nx-radius-card: 14px;
+    --nx-radius-input: 10px;
+    --nx-focus: 0 0 0 2px #7c3aed;
   }
   .light {
     --new-back-drop: #2d1b57;
-    --new-settings: rgba(255,255,255,.65);
-    --new-sep: #e2e6ec;
-    --new-border: #c8ced8;
-    --new-bgColor: #eef0f3;
-    --new-bgColorInner: rgba(255,255,255,.65);
-    --new-bgLineColor: #eaecf0;
+    --new-settings: rgba(255,255,255,.62);
+    --new-sep: rgba(255,255,255,.7);
+    --new-border: rgba(255,255,255,.7);
+    --new-bgColor: transparent;
+    --new-bgColorInner: rgba(255,255,255,.62);
+    --new-bgLineColor: rgba(76,29,149,.04);
     --new-textItemFocused: #612bd3;
-    --new-textItemBlur: #6b7280;
-    --new-boxFocused: #f0ecff;
-    --new-textColor: 24 26 31;
-    --new-blockSeparator: #e8ebf0;
-    --new-btn-simple: #f1f3f6;
-    --new-btn-text: #181a1f;
+    --new-textItemBlur: #4b5380;
+    --new-boxFocused: rgba(97,43,211,.12);
+    --new-textColor: 11 16 48;
+    --new-blockSeparator: rgba(76,29,149,.10);
+    --new-btn-simple: rgba(255,255,255,.82);
+    --new-btn-text: #0b1030;
     --new-btn-primary: #612bd3;
     --new-ai-btn: #d82d7e;
-    --new-box-hover: #f0f2f5;
-    --new-table-border: #d0d5de;
-    --new-table-header: #f7f8fa;
-    --new-table-text: #6b7280;
+    --new-box-hover: rgba(255,255,255,.82);
+    --new-table-border: rgba(255,255,255,.7);
+    --new-table-header: rgba(255,255,255,.62);
+    --new-table-text: #4b5380;
     --new-table-text-focused: #d82d7e;
-    --new-small-strips: #f7f8fa;
-    --new-big-strips: #f0f2f5;
-    /* categorical chart slots, in this order (validated on --new-table-header) */
-    --new-chart-1: #257de0;
-    --new-chart-2: #f47230;
-    --new-chart-3: #00b894;
-    --new-chart-4: #f2a600;
-    --new-chart-5: #ee7fac;
-    --new-chart-6: #008a17;
-    --new-col-color: #eff1f3;
+    --new-small-strips: rgba(255,255,255,.40);
+    --new-big-strips: rgba(255,255,255,.40);
+    /* brand chart gradient: cyan → violet → magenta (no default blue) */
+    --new-chart-1: #22d3ee;
+    --new-chart-2: #8b5cf6;
+    --new-chart-3: #d946ef;
+    --new-chart-4: #ec4899;
+    --new-chart-5: #a855f7;
+    --new-chart-6: #06b6d4;
+    --new-col-color: rgba(76,29,149,.06);
     --new-menu-dots: #696868;
-    --new-menu-hover: #181a1f;
-    --menu-shadow: 0 4px 24px -8px rgba(20, 22, 35, 0.12),
-      0 2px 8px -4px rgba(20, 22, 35, 0.08);
+    --new-menu-hover: #0b1030;
+    --menu-shadow: 0 8px 30px rgba(76,29,149,.08);
     --popup-color: rgba(55, 37, 97, 0.2);
-    --border-preview: #f1f0f3;
+    --border-preview: transparent;
     --preview-box-shadow: 0 1px 3px 0 rgba(38, 32, 64, 0.08),
       0 1px 2px -1px rgba(38, 32, 64, 0.06);
-    --card-shadow: 0 4px 12px -2px rgba(20, 22, 35, 0.1),
-      0 2px 6px -2px rgba(20, 22, 35, 0.06);
-    --linkedin-border: #e9e5df;
-    --linkedin-bg: #fff;
+    --card-shadow: 0 8px 30px rgba(76,29,149,.08);
+    --linkedin-border: rgba(255,255,255,.7);
+    --linkedin-bg: rgba(255,255,255,.62);
     --linkedin-text: #707070;
-    --facebook-bg: #fff;
-    --facebook-bg-comment: #f6f6f6;
-    --instagram-bg: #fff;
-    --tiktok-item-bg: #EEF1F0;
+    --facebook-bg: rgba(255,255,255,.62);
+    --facebook-bg-comment: rgba(255,255,255,.82);
+    --instagram-bg: rgba(255,255,255,.62);
+    --tiktok-item-bg: rgba(255,255,255,.62);
     --tiktok-item-icon-bg: #454645;
-    --youtube-bg: #FFF;
+    --youtube-bg: rgba(255,255,255,.62);
     --youtube-button: #000;
-    --youtube-action-color: #F1F1F1;
-    --youtube-svg-border: #1A1A1A;
+    --youtube-action-color: rgba(255,255,255,.82);
+    --youtube-svg-border: rgba(76,29,149,.10);
+    /* NX surface system tokens */
+    --nx-surface-1: rgba(255,255,255,.62);
+    --nx-surface-2: rgba(255,255,255,.82);
+    --nx-editor: rgba(255,255,255,.92);
+    --nx-border: rgba(255,255,255,.7);
+    --nx-hairline: rgba(76,29,149,.10);
+    --nx-shadow: 0 8px 30px rgba(76,29,149,.08);
+    --nx-text: #0b1030;
+    --nx-text-muted: #4b5380;
+    --nx-radius-card: 14px;
+    --nx-radius-input: 10px;
+    --nx-focus: 0 0 0 2px #612bd3;
   }
 }
 
@@ -301,34 +329,102 @@
   }
 }
 
-/* Base layer — body uses Postiz tokens */
+/* Base layer — canvas + surface system (M12).
+ *
+ * M12: the M11 attempt only lowered the sidebar/header alpha and left every
+ * view's page wrapper on the opaque --new-bgColor, so .nx-bg showed through
+ * the sidebar/header but NOT the content. This rework makes the whole canvas
+ * (html, body, app-shell content frame, page wrappers via the now-transparent
+ * --new-bgColor token) fully transparent, and defines ONE surface system as
+ * CSS variables — Surface-1 (cards/panels, .62/.50), Surface-2 (inputs/chips/
+ * row-hover, .82/.60) — used by every page. backdrop-filter lives ONLY on the
+ * sidebar + header (the 2 allowed glass elements, per bgsetup.md perf rule).
+ * Landing keeps its own opaque .pf root surface, so it is unaffected. */
 @layer base {
+  html { background-color: transparent; }
   body {
-    /* M11: transparent so the fixed .nx-bg (z-index:-1) animated background
-       shows through the app frame. Landing keeps its own opaque .pf root
-       surface, so it is unaffected. */
     background-color: transparent;
-    color: var(--new-btn-text);
+    color: var(--nx-text);
     font-family: "Helvetica Neue", Arial, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
 
-  /* M11: semi-transparent shell surfaces so the animated .nx-bg shows through
-     the sidebar + content frame. The vendored bgs.css defaults (--nx-side .8 /
-     --nx-card .72) are too opaque over a dark animated base — the SVG was
-     barely visible (VLM 1-4/10) — so these set the alpha directly (lower) for
-     clear visibility. !important wins over any token bg utility. Inner cards +
-     inputs keep their opaque token bg so content stays readable over the
-     animation. Light mode uses a lighter alpha (white over pastel SVG). */
-  .nx-shell-side { background-color: rgba(10,14,38,.35) !important; }
-  .nx-shell-card { background-color: rgba(16,22,56,.15) !important; }
-  :root[data-theme="light"] .nx-shell-side { background-color: rgba(255,255,255,.55) !important; }
-  :root[data-theme="light"] .nx-shell-card { background-color: rgba(255,255,255,.35) !important; }
+  /* Canvas: the app-shell content frame is transparent (no fill, no shadow) so
+     the fixed .nx-bg shows through the content area. Page wrappers are
+     transparent via the --new-bgColor token redefinition above. */
+  .nx-shell-card {
+    background-color: transparent !important;
+    box-shadow: none !important;
+  }
+  /* Sidebar: Surface-1 glass (backdrop-filter) + right hairline. */
+  .nx-shell-side {
+    background-color: var(--nx-surface-1) !important;
+    border-right: 1px solid var(--nx-border);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  /* Header: same surface as the page (NOT a differently tinted band) + a 1px
+     bottom hairline. Glass (backdrop-filter) — the 2nd of the 2 allowed. */
+  .nx-header {
+    background-color: var(--nx-surface-1) !important;
+    border-bottom: 1px solid var(--nx-border);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
 
-  /* M10: elevation is applied via the `shadow-card` utility (mapped to
-     --card-shadow in tailwind.config.cjs) on the shell's main frame panels,
-     not broadly — so dense surfaces (calendar day cells, inputs) stay clean
-     and only the sidebar + content column lift off the page. */
+  /* Surface-1: cards / panels / table headers / calendar container. No
+     backdrop-filter (perf). Apply via .nx-surface-1 OR inherit through the
+     --new-bgColorInner / --new-table-header tokens (already Surface-1). */
+  .nx-surface-1 {
+    background-color: var(--nx-surface-1);
+    border: 1px solid var(--nx-border);
+    border-radius: var(--nx-radius-card);
+    box-shadow: var(--nx-shadow);
+  }
+  /* Surface-2: inputs / chips / row hover — more opaque than Surface-1 so
+     fields read as solid, readable surfaces (fixes the composer inputs looking
+     transparent). */
+  .nx-surface-2 {
+    background-color: var(--nx-surface-2);
+    border: 1px solid var(--nx-border);
+    border-radius: var(--nx-radius-input);
+  }
+  /* Input baseline: Surface-2 fill, radius 10, 2px violet focus ring. */
+  .nx-input {
+    background-color: var(--nx-surface-2);
+    border: 1px solid var(--nx-border);
+    border-radius: var(--nx-radius-input);
+    color: var(--nx-text);
+  }
+  .nx-input::placeholder { color: var(--nx-text-muted); }
+  .nx-input:focus-visible {
+    outline: none;
+    border-color: var(--new-btn-primary);
+    box-shadow: var(--nx-focus);
+  }
+  /* Row: transparent, 1px hairline bottom divider, Surface-2 on hover. */
+  .nx-row {
+    background-color: transparent;
+    border-bottom: 1px solid var(--nx-hairline);
+    transition: background-color .15s ease;
+  }
+  .nx-row:hover { background-color: var(--nx-surface-2); }
+  .nx-row:last-child { border-bottom: 0; }
+  /* One centered container for every tab (max-width 1280, 24px / 16px gut). */
+  .nx-container {
+    width: 100%;
+    max-width: 1280px;
+    margin-inline: auto;
+    padding-inline: 24px;
+  }
+  @media (max-width: 640px) {
+    .nx-container { padding-inline: 16px; }
+  }
+  /* Global focus ring (2px violet) for interactive elements. */
+  :where(button, a, [role="button"], select, textarea, .nx-input):focus-visible {
+    outline: none;
+    box-shadow: var(--nx-focus);
+  }
 }
 
 /* Tag chips — ported from postiz apps/frontend/src/app/global.scss (M6 tags
@@ -343,13 +439,13 @@
    (M3 calendar port): the striped background of past cells and the
    "Date passed" hint on empty past day-view slots. */
 .repeated-strip {
-  background: repeating-linear-gradient(
-    135deg,
-    var(--new-bgColorInner),
-    var(--new-bgColorInner) 4px,
-    var(--new-big-strips) 4px,
-    var(--new-big-strips) 8px
-  );
+  /* M12: past days use a faint Surface-1 tint (not the busy diagonal hatch)
+     so the animated .nx-bg still reads through calendar past cells, while
+     past-event text stays WCAG AA. */
+  background-color: rgba(12,16,44,.20);
+}
+:root[data-theme="light"] .repeated-strip {
+  background-color: rgba(255,255,255,.35);
 }
 
 .col-calendar:hover:before {
@@ -386,7 +482,7 @@
   }
 
   .flat-editor .tiptap p.is-editor-empty:first-child::before {
-    color: #656464;
+    color: var(--nx-text-muted);
   }
 }
 
@@ -451,7 +547,7 @@
 }
 
 .tiptap p.is-editor-empty:first-child::before {
-  color: #adb5bd;
+  color: var(--nx-text-muted);
   content: attr(data-placeholder);
   float: left;
   height: 0;

@@ -31,7 +31,7 @@ import {
 
 // card skeletons — same visual language (bg-newSettings pulse)
 const CardSkeleton = () => (
-  <div className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px]">
+  <div className="rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[16px]">
     <div className="h-[13px] w-[110px] rounded-[4px] bg-newSettings animate-pulse" />
     <div className="mt-[12px] h-[28px] w-[70px] rounded-[6px] bg-newSettings animate-pulse" />
   </div>
@@ -46,7 +46,7 @@ const OverviewCard = ({
   value: string | number;
   children?: ReactNode;
 }) => (
-  <div className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[8px]">
+  <div className="rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[8px]">
     <div className="text-[13px] text-textItemBlur">{label}</div>
     <div className="text-[28px] font-[600] text-newTextColor leading-none">
       {value}
@@ -110,14 +110,14 @@ export function DashboardView() {
   if (postsLoading || connectionsLoading) {
     return (
       <div className="flex-1 min-h-0 overflow-y-auto bg-newBgColor">
-        <div className="w-full max-w-[1100px] mx-auto p-[20px] mobile:p-[12px] flex flex-col gap-[20px]">
+        <div className="w-full max-w-[1280px] mx-auto p-[24px] mobile:p-[16px] flex flex-col gap-[20px]">
           <div className="h-[24px] w-[140px] rounded-[6px] bg-newSettings animate-pulse" />
           <div className="grid gap-[16px] md:grid-cols-3">
             <CardSkeleton />
             <CardSkeleton />
             <CardSkeleton />
           </div>
-          <div className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px]">
+          <div className="rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[16px]">
             <div className="h-[13px] w-[160px] rounded-[4px] bg-newSettings animate-pulse" />
             <div className="mt-[12px] flex flex-col gap-[10px]">
               {Array.from({ length: 3 }).map((_, i) => (
@@ -135,16 +135,13 @@ export function DashboardView() {
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto bg-newBgColor">
-      <div className="w-full max-w-[1100px] mx-auto p-[20px] mobile:p-[12px] flex flex-col gap-[20px]">
-        <div>
-          <h1 className="text-[24px] mobile:text-[20px] font-[600] text-newTextColor">
-            Dashboard
-          </h1>
-          <p className="mt-[4px] text-[13px] text-textItemBlur">
-            Your publishing at a glance — scheduled posts, what went out this
-            week and which platforms are live.
-          </p>
-        </div>
+      <div className="w-full max-w-[1280px] mx-auto p-[24px] mobile:p-[16px] flex flex-col gap-[20px]">
+        {/* M12: the header <Title/> is the H1 ("Dashboard"); keep only the
+            subtitle here so the page title is not duplicated. */}
+        <p className="text-[13px] text-textItemBlur">
+          Your publishing at a glance — scheduled posts, what went out this
+          week and which platforms are live.
+        </p>
 
         {/* Overview cards */}
         <div className="grid gap-[16px] md:grid-cols-3">
@@ -202,7 +199,7 @@ export function DashboardView() {
         </div>
 
         {/* Next upcoming posts */}
-        <div className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
+        <div className="rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
           <div className="flex items-center justify-between gap-[12px]">
             <h2 className="text-[15px] font-[600] text-newTextColor">
               Next upcoming posts
@@ -240,7 +237,7 @@ export function DashboardView() {
               )}
             </div>
           ) : (
-            <div className="flex flex-col gap-[6px]">
+            <div className="flex flex-col">
               {upcoming.slice(0, 5).map((post: CalendarPost) => (
                 <PostRow
                   key={post.id}

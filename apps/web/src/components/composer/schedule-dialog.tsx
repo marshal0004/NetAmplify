@@ -179,7 +179,7 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
               'rounded-[12px] border-2 p-[14px] transition-colors',
               mode === 'manual'
                 ? 'border-[#622FF6] bg-[#622FF6]/5'
-                : 'border-newTableBorder bg-newBgColor',
+                : 'border-nxBorder bg-nxSurface1',
             )}
           >
             <label className="flex items-start gap-[12px] cursor-pointer">
@@ -213,7 +213,7 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
             {/* Best-times reference table (only the platforms in this post) */}
             {relevantRows.length > 0 && (
               <div className="mt-[12px] rounded-[10px] border border-newTableBorder overflow-hidden">
-                <div className="px-[12px] py-[8px] bg-newBgColor border-b border-newTableBorder flex items-center justify-between gap-[8px] flex-wrap">
+                <div className="px-[12px] py-[8px] bg-nxSurface1 border-b border-nxBorder flex items-center justify-between gap-[8px] flex-wrap">
                   <span className="text-[11px] font-[700] uppercase tracking-wide text-textItemBlur">
                     Best times to post
                   </span>
@@ -356,7 +356,7 @@ export const ScheduleDialog: React.FC<ScheduleDialogProps> = ({
               'text-left rounded-[12px] border-2 p-[14px] transition-colors cursor-pointer',
               mode === 'now'
                 ? 'border-[#D82D7E] bg-[#D82D7E]/5'
-                : 'border-newTableBorder bg-newBgColor hover:border-[#A3A3A3]',
+                : 'border-nxBorder bg-nxSurface1 hover:border-[#A3A3A3]',
             )}
           >
             <div className="flex items-start gap-[12px]">

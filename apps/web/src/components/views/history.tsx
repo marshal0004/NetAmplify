@@ -133,16 +133,12 @@ export function HistoryView() {
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto bg-newBgColor">
-        <div className="w-full max-w-[1100px] mx-auto p-[20px] mobile:p-[12px] flex flex-col gap-[20px]">
+        <div className="w-full max-w-[1280px] mx-auto p-[24px] mobile:p-[16px] flex flex-col gap-[20px]">
           {/* PageHeader (postflare) */}
-          <div>
-            <h1 className="text-[24px] mobile:text-[20px] font-[600] text-newTextColor">
-              History
-            </h1>
-            <p className="mt-[4px] text-[13px] text-textItemBlur">
-              Everything you have scheduled and published, per platform.
-            </p>
-          </div>
+          {/* M12: header <Title/> is the H1 ("History"); keep only subtitle. */}
+          <p className="text-[13px] text-textItemBlur">
+            Everything you have scheduled and published, per platform.
+          </p>
 
           {/* filters: status chips + search + platform select */}
           <div className="flex flex-col gap-[12px] lg:flex-row lg:items-center">
@@ -150,7 +146,7 @@ export function HistoryView() {
             <div
               role="group"
               aria-label="Filter posts by status"
-              className="flex items-center gap-[1px] overflow-x-auto rounded-[8px] border border-newTableBorder bg-newTableBorder"
+              className="flex items-center gap-[1px] overflow-x-auto rounded-[10px] border border-nxBorder bg-nxSurface1"
             >
               {FILTERS.map((f) => {
                 const n = f.value ? (counts[f.value] ?? 0) : posts.length;
@@ -249,8 +245,10 @@ export function HistoryView() {
             </div>
           </div>
 
-          {/* the list card (postflare Card) */}
-          <div className="overflow-hidden rounded-[12px] border border-newTableBorder bg-newBgColorInner">
+          {/* M12: no single mega card around the list — rows are transparent
+              with 1px hairline dividers + Surface-2 hover (see PostRow). The
+              animated .nx-bg shows through the whole list area. */}
+          <div className="flex flex-col">
             {isLoading ? (
               // skeleton rows (postflare: 6 shimmer rows)
               <div className="flex flex-col">
