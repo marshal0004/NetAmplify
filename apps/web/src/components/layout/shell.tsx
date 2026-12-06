@@ -47,7 +47,7 @@ export const LayoutShell = ({ children }: { children: ReactNode }) => {
         )}
         <div
           className={clsx(
-            'flex flex-col bg-newBgColorInner w-[80px] rounded-[12px] mobile:fixed mobile:top-0 mobile:bottom-0 mobile:start-0 mobile:z-[491] mobile:rounded-none mobile:overflow-y-auto mobile:overflow-x-hidden',
+              'flex flex-col bg-newBgColorInner w-[80px] rounded-[12px] shadow-card mobile:fixed mobile:top-0 mobile:bottom-0 mobile:start-0 mobile:z-[491] mobile:rounded-none mobile:overflow-y-auto mobile:overflow-x-hidden',
             !menuOpen && 'mobile:hidden',
           )}
           onClick={() => setMenuOpen(false)}
@@ -64,7 +64,7 @@ export const LayoutShell = ({ children }: { children: ReactNode }) => {
             </div>
           </div>
         </div>
-        <div className="flex-1 min-w-0 bg-newBgLineColor rounded-[12px] overflow-hidden flex flex-col gap-[1px]">
+        <div className="flex-1 min-w-0 bg-newBgLineColor rounded-[12px] shadow-card overflow-hidden flex flex-col gap-[1px]">
           <div className="relative flex bg-newBgColorInner h-[80px] mobile:h-[64px] px-[20px] mobile:px-[12px] gap-[12px] items-center">
             <button
               className="hidden mobile:flex items-center justify-center w-[36px] h-[36px] -ms-[6px] rounded-[8px] text-textItemBlur hover:text-newTextColor hover:bg-boxFocused"

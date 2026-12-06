@@ -1,6 +1,22 @@
 /* NetAmplify Web — global CSS
  * Ported from Postiz colors.scss (AGPL-3.0) + Tailwind 4 directives.
  * Adaptation: SCSS nesting kept as-is (Lightning CSS in Tailwind 4 handles it).
+ *
+ * M10 theme rework (this commit): the original Postiz port was too flat to read
+ * as depth — light mode was pure-white everywhere (#f0f2f4 bg vs #ffffff cards
+ * vs #eaecee borders, all within ~3% luminance), dark mode was flat black
+ * (#0e0e0e vs #1a1919 vs #252525). References gathered: 21st.dev shadcn themes
+ * (Vercel/Graphite/Darkmatter/Supabase/Modern Minimal/Indigo Harbor — real
+ * OKLCH tokens + screenshots) and motionsites.ai dashboards gallery, analyzed
+ * with VLM. The VLM verdict on the references: they are *intentionally* flat
+ * ("depth relies on borders, not elevation"; "cards indistinguishable from the
+ * page; needs elevation work in practice"). So this rework does NOT copy them
+ * verbatim — it keeps their professional, neutral, single-accent aesthetic and
+ * adds the surface contrast + visible borders + elevation shadows the
+ * references lack. Brand purple #612BD3 (≈ Vercel primary oklch .485 .291 264)
+ * and pink #D82D7E are preserved as the two accents. The landing page is
+ * self-contained (landing.css uses its own --bg/--fg/--grad vars and zero
+ * globals tokens) so these token changes do not affect it.
  */
 
 @import "tailwindcss";
@@ -24,46 +40,54 @@
 @custom-variant minCustom (@media (min-height: 800px));
 @custom-variant custom (@media (max-height: 800px));
 
-/* Postiz theme tokens — ported verbatim from apps/frontend/src/app/colors.scss */
+/* Postiz theme tokens — ported from apps/frontend/src/app/colors.scss.
+ * M10: values re-tuned for visible layering (bg < content < card), clearly
+ * visible borders, readable muted text, and brand-aligned accents. The token
+ * NAMES are unchanged so every component that references them via Tailwind
+ * (bg-newBgColor / bg-newBgColorInner / border-newBorder / text-btnText …)
+ * inherits the new palette with no component edits required. */
 :root {
   .dark {
-    --new-back-drop: #000;
-    --new-settings: #242323;
-    --new-border: #252525;
-    --new-bgColor: #0e0e0e;
-    --new-bgColorInner: #1a1919;
-    --new-sep: #454444;
-    --new-bgLineColor: #212121;
-    --new-textItemFocused: #1a1919;
-    --new-textItemBlur: #999999;
-    --new-boxFocused: #fff;
-    --new-textColor: 255 255 255;
-    --new-blockSeparator: #272626;
-    --new-btn-simple: #313030;
-    --new-btn-text: #ffffff;
-    --new-btn-primary: #612bd3;
-    --new-ai-btn: #d82d7e;
-    --new-box-hover: #201f1f;
-    --new-table-border: #2b2b2b;
-    --new-table-header: #1e1d1d;
-    --new-table-text: #9c9c9c;
-    --new-table-text-focused: #fc69ff;
-    --new-small-strips: #191818;
-    --new-big-strips: #161515;
+    --new-back-drop: #000000;
+    --new-settings: #16181d;
+    --new-border: #363a44;
+    --new-bgColor: #0b0c0f;
+    --new-bgColorInner: #16181d;
+    --new-sep: #23262d;
+    --new-bgLineColor: #111317;
+    --new-textItemFocused: #a78bfa;
+    --new-textItemBlur: #8b909a;
+    --new-boxFocused: #1e1b2e;
+    --new-textColor: 240 241 244;
+    --new-blockSeparator: #1e2026;
+    --new-btn-simple: #1c1f26;
+    --new-btn-text: #f2f3f5;
+    --new-btn-primary: #7c3aed;
+    --new-ai-btn: #e84a93;
+    --new-box-hover: #1a1c22;
+    --new-table-border: #30343c;
+    --new-table-header: #14161b;
+    --new-table-text: #8b909a;
+    --new-table-text-focused: #e84a93;
+    --new-small-strips: #14161b;
+    --new-big-strips: #0e1014;
     /* categorical chart slots, in this order (validated on --new-table-header) */
-    --new-chart-1: #338ced;
-    --new-chart-2: #e76624;
-    --new-chart-3: #00a888;
-    --new-chart-4: #d28e05;
-    --new-chart-5: #e24d8b;
-    --new-chart-6: #0aac23;
-    --new-col-color: #2c2b2b;
-    --new-menu-dots: #696868;
-    --new-menu-hover: #fff;
-    --menu-shadow: 0 8px 30px 0 rgba(0, 0, 0, 0.5);
-    --popup-color: rgba(65, 64, 66, 0.3);
+    --new-chart-1: #4f9cf8;
+    --new-chart-2: #f08a4b;
+    --new-chart-3: #2ec9a6;
+    --new-chart-4: #e0a23a;
+    --new-chart-5: #ec6fa6;
+    --new-chart-6: #4fd06a;
+    --new-col-color: #1a1c22;
+    --new-menu-dots: #6b7280;
+    --new-menu-hover: #f2f3f5;
+    --menu-shadow: 0 8px 30px 0 rgba(0, 0, 0, 0.5),
+      0 2px 10px 0 rgba(0, 0, 0, 0.35);
+    --popup-color: rgba(28, 31, 38, 0.6);
     --border-preview: transparent;
     --preview-box-shadow: none;
+    --card-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.5),
+      0 2px 6px -2px rgba(0, 0, 0, 0.35);
     --linkedin-border: #2e3438;
     --linkedin-bg: #1b1f23;
     --linkedin-text: #c6c7c8;
@@ -79,28 +103,28 @@
   }
   .light {
     --new-back-drop: #2d1b57;
-    --new-settings: #eceef1;
-    --new-sep: #d5d9dd;
-    --new-border: #eaecee;
-    --new-bgColor: #f0f2f4;
+    --new-settings: #ffffff;
+    --new-sep: #e2e6ec;
+    --new-border: #c8ced8;
+    --new-bgColor: #eef0f3;
     --new-bgColorInner: #ffffff;
-    --new-bgLineColor: #e7e9eb;
-    --new-textItemFocused: #3900b2;
-    --new-textItemBlur: #777b7f;
-    --new-boxFocused: #ebe8ff;
-    --new-textColor: 14 14 14;
-    --new-blockSeparator: #f2f2f4;
-    --new-btn-simple: #eceef1;
-    --new-btn-text: #0e0e0e;
+    --new-bgLineColor: #eaecf0;
+    --new-textItemFocused: #612bd3;
+    --new-textItemBlur: #6b7280;
+    --new-boxFocused: #f0ecff;
+    --new-textColor: 24 26 31;
+    --new-blockSeparator: #e8ebf0;
+    --new-btn-simple: #f1f3f6;
+    --new-btn-text: #181a1f;
     --new-btn-primary: #612bd3;
     --new-ai-btn: #d82d7e;
-    --new-box-hover: #f4f6f8;
-    --new-table-border: #e7e9eb;
-    --new-table-header: #f5f7f9;
-    --new-table-text: #777b7f;
-    --new-table-text-focused: #fc69ff;
-    --new-small-strips: #191818;
-    --new-big-strips: #f5f7f9;
+    --new-box-hover: #f0f2f5;
+    --new-table-border: #d0d5de;
+    --new-table-header: #f7f8fa;
+    --new-table-text: #6b7280;
+    --new-table-text-focused: #d82d7e;
+    --new-small-strips: #f7f8fa;
+    --new-big-strips: #f0f2f5;
     /* categorical chart slots, in this order (validated on --new-table-header) */
     --new-chart-1: #257de0;
     --new-chart-2: #f47230;
@@ -110,18 +134,15 @@
     --new-chart-6: #008a17;
     --new-col-color: #eff1f3;
     --new-menu-dots: #696868;
-    --new-menu-hover: #000;
-    --menu-shadow: -22px 83px 24px 0 rgba(55, 52, 75, 0),
-      -14px 53px 22px 0 rgba(55, 52, 75, 0.01),
-      -8px 30px 19px 0 rgba(55, 52, 75, 0.05),
-      -3px 13px 14px 0 rgba(55, 52, 75, 0.09),
-      -1px 3px 8px 0 rgba(55, 52, 75, 0.1);
+    --new-menu-hover: #181a1f;
+    --menu-shadow: 0 4px 24px -8px rgba(20, 22, 35, 0.12),
+      0 2px 8px -4px rgba(20, 22, 35, 0.08);
     --popup-color: rgba(55, 37, 97, 0.2);
     --border-preview: #f1f0f3;
-    --preview-box-shadow: 0 386px 108px 0 rgba(38, 32, 64, 0),
-      0 247px 99px 0 rgba(38, 32, 64, 0.01),
-      0 139px 83px 0 rgba(38, 32, 64, 0.03),
-      0 62px 62px 0 rgba(38, 32, 64, 0.04), 0 15px 34px 0 rgba(38, 32, 64, 0.05);
+    --preview-box-shadow: 0 1px 3px 0 rgba(38, 32, 64, 0.08),
+      0 1px 2px -1px rgba(38, 32, 64, 0.06);
+    --card-shadow: 0 4px 12px -2px rgba(20, 22, 35, 0.1),
+      0 2px 6px -2px rgba(20, 22, 35, 0.06);
     --linkedin-border: #e9e5df;
     --linkedin-bg: #fff;
     --linkedin-text: #707070;
@@ -139,17 +160,17 @@
 
 :root {
   .dark {
-    --color-primary: #0e0e0e;
-    --color-secondary: #090b13;
-    --color-text: #ffffff;
-    --color-third: #080b13;
-    --color-forth: #612ad5;
+    --color-primary: #0b0c0f;
+    --color-secondary: #08090c;
+    --color-text: #f2f3f5;
+    --color-third: #0e1014;
+    --color-forth: #7c3aed;
     --color-fifth: var(--new-bgLineColor);
     --color-sixth: var(--new-table-header);
-    --color-seventh: #7236f1;
-    --color-gray: #8c8c8c;
+    --color-seventh: #9d6bff;
+    --color-gray: #8b909a;
     --color-input: var(--new-table-header);
-    --color-input-text: #64748b;
+    --color-input-text: #8b909a;
     --color-table-border: var(--new-table-border);
     --color-custom1: #324264;
     --color-custom2: #141c2c;
@@ -209,18 +230,18 @@
     --color-modalCustom: #000000;
   }
   .light {
-    --color-primary: #f0f2f4;
+    --color-primary: #eef0f3;
     --color-secondary: #fff;
-    --color-text: #000;
-    --color-third: white;
-    --color-forth: #612ad5;
+    --color-text: #181a1f;
+    --color-third: #ffffff;
+    --color-forth: #612bd3;
     --color-fifth: var(--new-bgLineColor);
     --color-sixth: var(--new-table-header);
-    --color-seventh: #7236f1;
-    --color-gray: #8c8c8c;
+    --color-seventh: #7c4dff;
+    --color-gray: #6b7280;
     --color-input: var(--new-table-header);
-    --color-input-text: #64748b;
-    --color-table-border: #efefef;
+    --color-input-text: #6b7280;
+    --color-table-border: #dde1e7;
     --color-custom1: #324264;
     --color-custom2: #f8f8f8;
     --color-custom3: #fff;
@@ -288,6 +309,11 @@
     font-family: "Helvetica Neue", Arial, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
+
+  /* M10: elevation is applied via the `shadow-card` utility (mapped to
+     --card-shadow in tailwind.config.cjs) on the shell's main frame panels,
+     not broadly — so dense surfaces (calendar day cells, inputs) stay clean
+     and only the sidebar + content column lift off the page. */
 }
 
 /* Tag chips — ported from postiz apps/frontend/src/app/global.scss (M6 tags
@@ -416,4 +442,3 @@
   height: 0;
   pointer-events: none;
 }
-
