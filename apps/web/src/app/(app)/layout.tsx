@@ -4,6 +4,7 @@ import { ReactNode } from 'react';
 
 import { AuthProvider } from '@/lib/auth';
 import { LayoutShell } from '@/components/layout/shell';
+import { BgByRoute } from '@/components/layout/bg-by-route';
 import { PostDrawerProvider } from '@/components/posts/post-drawer';
 
 // (app) route group — every page behind the shell.
@@ -20,6 +21,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
 
   return (
     <AuthProvider>
+      <BgByRoute />
       <LayoutShell>
         {/* One shared PostDrawer at the app shell: the composer opens it after
             a publish, calendar cards open it on click, and History rows open it

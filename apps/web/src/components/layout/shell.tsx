@@ -37,7 +37,7 @@ export const LayoutShell = ({ children }: { children: ReactNode }) => {
   }
 
   return (
-    <div className="flex flex-col min-h-screen min-w-screen text-newTextColor p-[12px] mobile:p-[8px] mobile:pb-[80px]">
+    <div className="flex flex-col min-h-screen min-w-screen text-newTextColor p-[20px] mobile:p-[8px] mobile:pb-[80px]">
       <div className="flex-1 flex gap-[8px] mobile:gap-0">
         {menuOpen && (
           <div
@@ -47,7 +47,7 @@ export const LayoutShell = ({ children }: { children: ReactNode }) => {
         )}
         <div
           className={clsx(
-              'flex flex-col bg-newBgColorInner w-[80px] rounded-[12px] shadow-card mobile:fixed mobile:top-0 mobile:bottom-0 mobile:start-0 mobile:z-[491] mobile:rounded-none mobile:overflow-y-auto mobile:overflow-x-hidden',
+              'flex flex-col nx-shell-side w-[80px] rounded-[12px] shadow-card mobile:fixed mobile:top-0 mobile:bottom-0 mobile:start-0 mobile:z-[491] mobile:rounded-none mobile:overflow-y-auto mobile:overflow-x-hidden',
             !menuOpen && 'mobile:hidden',
           )}
           onClick={() => setMenuOpen(false)}
@@ -64,8 +64,8 @@ export const LayoutShell = ({ children }: { children: ReactNode }) => {
             </div>
           </div>
         </div>
-        <div className="flex-1 min-w-0 bg-newBgLineColor rounded-[12px] shadow-card overflow-hidden flex flex-col gap-[1px]">
-          <div className="relative flex bg-newBgColorInner h-[80px] mobile:h-[64px] px-[20px] mobile:px-[12px] gap-[12px] items-center">
+        <div className="flex-1 min-w-0 nx-shell-card rounded-[12px] shadow-card overflow-hidden flex flex-col gap-[1px]">
+          <div className="relative flex nx-shell-card h-[80px] mobile:h-[64px] px-[20px] mobile:px-[12px] gap-[12px] items-center">
             <button
               className="hidden mobile:flex items-center justify-center w-[36px] h-[36px] -ms-[6px] rounded-[8px] text-textItemBlur hover:text-newTextColor hover:bg-boxFocused"
               onClick={() => setMenuOpen(true)}

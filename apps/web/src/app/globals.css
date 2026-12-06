@@ -49,10 +49,10 @@
 :root {
   .dark {
     --new-back-drop: #000000;
-    --new-settings: #16181d;
+    --new-settings: rgba(22,24,29,.4);
     --new-border: #363a44;
     --new-bgColor: #0b0c0f;
-    --new-bgColorInner: #16181d;
+    --new-bgColorInner: rgba(22,24,29,.4);
     --new-sep: #23262d;
     --new-bgLineColor: #111317;
     --new-textItemFocused: #a78bfa;
@@ -103,11 +103,11 @@
   }
   .light {
     --new-back-drop: #2d1b57;
-    --new-settings: #ffffff;
+    --new-settings: rgba(255,255,255,.65);
     --new-sep: #e2e6ec;
     --new-border: #c8ced8;
     --new-bgColor: #eef0f3;
-    --new-bgColorInner: #ffffff;
+    --new-bgColorInner: rgba(255,255,255,.65);
     --new-bgLineColor: #eaecf0;
     --new-textItemFocused: #612bd3;
     --new-textItemBlur: #6b7280;
@@ -304,11 +304,26 @@
 /* Base layer — body uses Postiz tokens */
 @layer base {
   body {
-    background-color: var(--new-bgColor);
+    /* M11: transparent so the fixed .nx-bg (z-index:-1) animated background
+       shows through the app frame. Landing keeps its own opaque .pf root
+       surface, so it is unaffected. */
+    background-color: transparent;
     color: var(--new-btn-text);
     font-family: "Helvetica Neue", Arial, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
+
+  /* M11: semi-transparent shell surfaces so the animated .nx-bg shows through
+     the sidebar + content frame. The vendored bgs.css defaults (--nx-side .8 /
+     --nx-card .72) are too opaque over a dark animated base — the SVG was
+     barely visible (VLM 1-4/10) — so these set the alpha directly (lower) for
+     clear visibility. !important wins over any token bg utility. Inner cards +
+     inputs keep their opaque token bg so content stays readable over the
+     animation. Light mode uses a lighter alpha (white over pastel SVG). */
+  .nx-shell-side { background-color: rgba(10,14,38,.35) !important; }
+  .nx-shell-card { background-color: rgba(16,22,56,.15) !important; }
+  :root[data-theme="light"] .nx-shell-side { background-color: rgba(255,255,255,.55) !important; }
+  :root[data-theme="light"] .nx-shell-card { background-color: rgba(255,255,255,.35) !important; }
 
   /* M10: elevation is applied via the `shadow-card` utility (mapped to
      --card-shadow in tailwind.config.cjs) on the shell's main frame panels,

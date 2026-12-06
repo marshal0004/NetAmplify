@@ -1,0 +1,98 @@
+/* NetAmplify animated backgrounds - generated. Usage: see bgsetup.md
+   Markup:  <div class="nx-bg" data-bg="vortex-disc" aria-hidden="true"></div>
+   Switch:  <html data-accent="violet|blood" data-theme="dark|light">
+   Optional: data-tone="dark" on .nx-bg forces the dark (night) version even in light theme. */
+.nx-bg{position:fixed;inset:0;z-index:-1;pointer-events:none;contain:strict;transform:translateZ(0);
+  background-size:cover;background-position:center;background-repeat:no-repeat}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg{background-color:#070a1c}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg{background-color:#efe8ff}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg{background-color:#0b0204}
+:root[data-accent="blood"][data-theme="light"] .nx-bg{background-color:#ffe9e7}
+:root:not([data-accent="blood"]) .nx-bg[data-tone="dark"]{background-color:#070a1c}
+:root[data-accent="blood"] .nx-bg[data-tone="dark"]{background-color:#0b0204}
+
+/* one rule per file (44) */
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="vortex-disc"]{background-image:url("backgrounds/vortex-disc-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="vortex-disc"]{background-image:url("backgrounds/vortex-disc-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="vortex-disc"]{background-image:url("backgrounds/vortex-disc-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="vortex-disc"]{background-image:url("backgrounds/vortex-disc-blood-light.svg")}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="galaxy-spiral"]{background-image:url("backgrounds/galaxy-spiral-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="galaxy-spiral"]{background-image:url("backgrounds/galaxy-spiral-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="galaxy-spiral"]{background-image:url("backgrounds/galaxy-spiral-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="galaxy-spiral"]{background-image:url("backgrounds/galaxy-spiral-blood-light.svg")}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="warp-tunnel"]{background-image:url("backgrounds/warp-tunnel-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="warp-tunnel"]{background-image:url("backgrounds/warp-tunnel-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="warp-tunnel"]{background-image:url("backgrounds/warp-tunnel-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="warp-tunnel"]{background-image:url("backgrounds/warp-tunnel-blood-light.svg")}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="aurora-ribbons"]{background-image:url("backgrounds/aurora-ribbons-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="aurora-ribbons"]{background-image:url("backgrounds/aurora-ribbons-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="aurora-ribbons"]{background-image:url("backgrounds/aurora-ribbons-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="aurora-ribbons"]{background-image:url("backgrounds/aurora-ribbons-blood-light.svg")}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="orbit-core"]{background-image:url("backgrounds/orbit-core-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="orbit-core"]{background-image:url("backgrounds/orbit-core-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="orbit-core"]{background-image:url("backgrounds/orbit-core-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="orbit-core"]{background-image:url("backgrounds/orbit-core-blood-light.svg")}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="neon-circuit"]{background-image:url("backgrounds/neon-circuit-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="neon-circuit"]{background-image:url("backgrounds/neon-circuit-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="neon-circuit"]{background-image:url("backgrounds/neon-circuit-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="neon-circuit"]{background-image:url("backgrounds/neon-circuit-blood-light.svg")}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="neon-waves"]{background-image:url("backgrounds/neon-waves-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="neon-waves"]{background-image:url("backgrounds/neon-waves-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="neon-waves"]{background-image:url("backgrounds/neon-waves-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="neon-waves"]{background-image:url("backgrounds/neon-waves-blood-light.svg")}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="glow-network"]{background-image:url("backgrounds/glow-network-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="glow-network"]{background-image:url("backgrounds/glow-network-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="glow-network"]{background-image:url("backgrounds/glow-network-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="glow-network"]{background-image:url("backgrounds/glow-network-blood-light.svg")}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="light-streams"]{background-image:url("backgrounds/light-streams-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="light-streams"]{background-image:url("backgrounds/light-streams-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="light-streams"]{background-image:url("backgrounds/light-streams-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="light-streams"]{background-image:url("backgrounds/light-streams-blood-light.svg")}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="hex-pulse"]{background-image:url("backgrounds/hex-pulse-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="hex-pulse"]{background-image:url("backgrounds/hex-pulse-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="hex-pulse"]{background-image:url("backgrounds/hex-pulse-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="hex-pulse"]{background-image:url("backgrounds/hex-pulse-blood-light.svg")}
+:root:not([data-accent="blood"]):not([data-theme="light"]) .nx-bg[data-bg="svg-waves"]{background-image:url("backgrounds/svg-waves-violet-dark.svg")}
+:root:not([data-accent="blood"])[data-theme="light"] .nx-bg[data-bg="svg-waves"]{background-image:url("backgrounds/svg-waves-violet-light.svg")}
+:root[data-accent="blood"]:not([data-theme="light"]) .nx-bg[data-bg="svg-waves"]{background-image:url("backgrounds/svg-waves-blood-dark.svg")}
+:root[data-accent="blood"][data-theme="light"] .nx-bg[data-bg="svg-waves"]{background-image:url("backgrounds/svg-waves-blood-light.svg")}
+
+/* forced night version (data-tone="dark"), must stay after the rules above */
+:root:not([data-accent="blood"]) .nx-bg[data-bg="vortex-disc"][data-tone="dark"]{background-image:url("backgrounds/vortex-disc-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="vortex-disc"][data-tone="dark"]{background-image:url("backgrounds/vortex-disc-blood-dark.svg")}
+:root:not([data-accent="blood"]) .nx-bg[data-bg="galaxy-spiral"][data-tone="dark"]{background-image:url("backgrounds/galaxy-spiral-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="galaxy-spiral"][data-tone="dark"]{background-image:url("backgrounds/galaxy-spiral-blood-dark.svg")}
+:root:not([data-accent="blood"]) .nx-bg[data-bg="warp-tunnel"][data-tone="dark"]{background-image:url("backgrounds/warp-tunnel-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="warp-tunnel"][data-tone="dark"]{background-image:url("backgrounds/warp-tunnel-blood-dark.svg")}
+:root:not([data-accent="blood"]) .nx-bg[data-bg="aurora-ribbons"][data-tone="dark"]{background-image:url("backgrounds/aurora-ribbons-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="aurora-ribbons"][data-tone="dark"]{background-image:url("backgrounds/aurora-ribbons-blood-dark.svg")}
+:root:not([data-accent="blood"]) .nx-bg[data-bg="orbit-core"][data-tone="dark"]{background-image:url("backgrounds/orbit-core-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="orbit-core"][data-tone="dark"]{background-image:url("backgrounds/orbit-core-blood-dark.svg")}
+:root:not([data-accent="blood"]) .nx-bg[data-bg="neon-circuit"][data-tone="dark"]{background-image:url("backgrounds/neon-circuit-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="neon-circuit"][data-tone="dark"]{background-image:url("backgrounds/neon-circuit-blood-dark.svg")}
+:root:not([data-accent="blood"]) .nx-bg[data-bg="neon-waves"][data-tone="dark"]{background-image:url("backgrounds/neon-waves-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="neon-waves"][data-tone="dark"]{background-image:url("backgrounds/neon-waves-blood-dark.svg")}
+:root:not([data-accent="blood"]) .nx-bg[data-bg="glow-network"][data-tone="dark"]{background-image:url("backgrounds/glow-network-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="glow-network"][data-tone="dark"]{background-image:url("backgrounds/glow-network-blood-dark.svg")}
+:root:not([data-accent="blood"]) .nx-bg[data-bg="light-streams"][data-tone="dark"]{background-image:url("backgrounds/light-streams-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="light-streams"][data-tone="dark"]{background-image:url("backgrounds/light-streams-blood-dark.svg")}
+:root:not([data-accent="blood"]) .nx-bg[data-bg="hex-pulse"][data-tone="dark"]{background-image:url("backgrounds/hex-pulse-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="hex-pulse"][data-tone="dark"]{background-image:url("backgrounds/hex-pulse-blood-dark.svg")}
+:root:not([data-accent="blood"]) .nx-bg[data-bg="svg-waves"][data-tone="dark"]{background-image:url("backgrounds/svg-waves-violet-dark.svg")}
+:root[data-accent="blood"] .nx-bg[data-bg="svg-waves"][data-tone="dark"]{background-image:url("backgrounds/svg-waves-blood-dark.svg")}
+
+/* static, zero-cost fallback: reduced motion, data saver, low-memory devices (bg.js sets data-off) */
+.nx-bg[data-off]{background-image:radial-gradient(60% 50% at 20% 0%,rgba(139,92,246,.28),transparent 70%),radial-gradient(50% 45% at 90% 10%,rgba(34,211,238,.18),transparent 70%)!important}
+:root[data-accent="blood"] .nx-bg[data-off]{background-image:radial-gradient(60% 50% at 20% 0%,rgba(200,10,30,.32),transparent 70%),radial-gradient(50% 45% at 90% 10%,rgba(255,70,70,.18),transparent 70%)!important}
+@media (prefers-reduced-motion:reduce){
+  .nx-bg{background-image:radial-gradient(60% 50% at 20% 0%,rgba(139,92,246,.28),transparent 70%),radial-gradient(50% 45% at 90% 10%,rgba(34,211,238,.18),transparent 70%)!important}
+  :root[data-accent="blood"] .nx-bg{background-image:radial-gradient(60% 50% at 20% 0%,rgba(200,10,30,.32),transparent 70%),radial-gradient(50% 45% at 90% 10%,rgba(255,70,70,.18),transparent 70%)!important}
+}
+
+/* optional surfaces (no backdrop-filter by default: it is the main performance cost over animated backgrounds) */
+:root{--nx-ink:#f2f4ff;--nx-card:rgba(16,22,56,.72);--nx-side:rgba(10,14,38,.8);--nx-line:rgba(255,255,255,.09)}
+:root[data-accent="blood"]{--nx-card:rgba(44,6,12,.72);--nx-side:rgba(26,3,8,.8)}
+:root[data-theme="light"]{--nx-ink:#0b1030;--nx-card:rgba(255,255,255,.82);--nx-side:rgba(255,255,255,.82);--nx-line:rgba(30,27,75,.09)}
+.nx-card{background:var(--nx-card);border:1px solid var(--nx-line);border-radius:14px;padding:14px;color:var(--nx-ink)}
+.nx-sidebar{background:var(--nx-side);border-right:1px solid var(--nx-line);color:var(--nx-ink)}
+.nx-glass{backdrop-filter:blur(10px)} /* use on 1-3 small elements only */
