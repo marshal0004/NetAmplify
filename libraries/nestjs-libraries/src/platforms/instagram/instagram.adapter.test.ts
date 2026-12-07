@@ -8,11 +8,29 @@
 //   - getIdentity() — profile fetch + personal account rejection
 //   - publish() — two-step Content Publishing API (create container + publish)
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, vi } from 'vitest';
+import sharp from 'sharp';
 import { InstagramAdapter, rewriteLocalhostUrlForMeta } from './instagram.adapter';
 import { PublishError } from '../adapter.interface';
 
-/** Build a mock fetch Response object. */
+/**
+ * A real 1080x1080 (1:1) JPEG, generated once — inside IG's supported feed
+ * range (0.8–1.91), so normalizeInstagramImage decodes it, sees it is valid,
+ * and returns null (no padding) — the ORIGINAL media URL is then sent to the
+ * Graph API. This mirrors production, where the adapter fetches the media
+ * URL before creating the container.
+ */
+let IN_RANGE_JPEG: Buffer;
+
+beforeAll(async () => {
+  IN_RANGE_JPEG = await sharp({
+    create: { width: 1080, height: 1080, channels: 3, background: { r: 64, g: 64, b: 64 } },
+  })
+    .jpeg()
+    .toBuffer();
+});
+
+/** Build a mock fetch Response for a Graph API call (json body). */
 function mockResponse(status: number, body: unknown): Response {
   return {
     ok: status >= 200 && status < 300,
@@ -20,7 +38,55 @@ function mockResponse(status: number, body: unknown): Response {
     headers: new Headers(),
     json: async () => body,
     text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+    arrayBuffer: async () =>
+      typeof body === 'string' ? Buffer.from(body) : Buffer.from(JSON.stringify(body)),
   } as Response;
+}
+
+/** Build a mock fetch Response for a MEDIA fetch (serves the in-range JPEG bytes). */
+function mediaResponse(): Response {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    json: async () => ({}),
+    text: async () => '',
+    arrayBuffer: async () => IN_RANGE_JPEG,
+  } as Response;
+}
+
+/**
+ * fetch mock with URL dispatch, matching the adapter's real call order:
+ *   1. media-URL fetch (normalizeInstagramImage) → in-range JPEG bytes
+ *   2. Graph API calls → the queued create/publish Responses in order
+ */
+function graphFetchMock(opts: { create: Response; publish?: Response }) {
+  const apiQueue = [opts.create, ...(opts.publish ? [opts.publish] : [])];
+  return vi.fn((url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes('graph.instagram.com')) {
+      const next = apiQueue.shift();
+      if (!next) return Promise.resolve(mockResponse(500, 'no more mocked graph responses'));
+      return Promise.resolve(next);
+    }
+    return Promise.resolve(mediaResponse());
+  });
+}
+
+/** Extract the /media create call from a graphFetchMock (exact URL match). */
+function createCallOf(fetchMock: ReturnType<typeof vi.fn>) {
+  const call = fetchMock.mock.calls.find(
+    ([u]) => String(u) === 'https://graph.instagram.com/v21.0/17841405822304914/media',
+  );
+  if (!call) throw new Error('no /media create call was made');
+  return call;
+}
+
+/** Extract the /media_publish call from a graphFetchMock. */
+function publishCallOf(fetchMock: ReturnType<typeof vi.fn>) {
+  const call = fetchMock.mock.calls.find(([u]) => String(u).includes('/media_publish'));
+  if (!call) throw new Error('no /media_publish call was made');
+  return call;
 }
 
 const REDIRECT_URI_HTTPS = 'https://test-tunnel.ngrok-free.app/api/oauth/instagram/callback';
@@ -349,12 +415,10 @@ describe('InstagramAdapter', () => {
 
   describe('publish()', () => {
     it('creates a media container then publishes it (happy path)', async () => {
-      const createResp = mockResponse(200, { id: 'container-1789' });
-      const publishResp = mockResponse(200, { id: 'post-1790' });
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(createResp)
-        .mockResolvedValueOnce(publishResp);
+      const fetchMock = graphFetchMock({
+        create: mockResponse(200, { id: 'container-1789' }),
+        publish: mockResponse(200, { id: 'post-1790' }),
+      });
       vi.stubGlobal('fetch', fetchMock);
 
       const result = await adapter.publish(
@@ -375,7 +439,7 @@ describe('InstagramAdapter', () => {
       expect(result.url).toBe('https://www.instagram.com/');
 
       // Verify create call
-      const createCall = fetchMock.mock.calls[0];
+      const createCall = createCallOf(fetchMock);
       expect(createCall[0]).toBe(
         'https://graph.instagram.com/v21.0/17841405822304914/media',
       );
@@ -389,7 +453,7 @@ describe('InstagramAdapter', () => {
       expect(createBody).toContain('caption=');
 
       // Verify publish call (after 3s wait)
-      const publishCall = fetchMock.mock.calls[1];
+      const publishCall = publishCallOf(fetchMock);
       expect(publishCall[0]).toBe(
         'https://graph.instagram.com/v21.0/17841405822304914/media_publish',
       );
@@ -404,10 +468,10 @@ describe('InstagramAdapter', () => {
       // parsed by graph.instagram.com. Using graph.facebook.com fails with
       // error 190: "Invalid OAuth access token - Cannot parse access token".
       // This test ensures we never regress back to graph.facebook.com.
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(mockResponse(200, { id: 'container-1' }))
-        .mockResolvedValueOnce(mockResponse(200, { id: 'post-1' }));
+      const fetchMock = graphFetchMock({
+        create: mockResponse(200, { id: 'container-1' }),
+        publish: mockResponse(200, { id: 'post-1' }),
+      });
       vi.stubGlobal('fetch', fetchMock);
 
       await adapter.publish(
@@ -419,8 +483,8 @@ describe('InstagramAdapter', () => {
         },
       );
 
-      const createUrl = fetchMock.mock.calls[0][0] as string;
-      const publishUrl = fetchMock.mock.calls[1][0] as string;
+      const createUrl = createCallOf(fetchMock)[0] as string;
+      const publishUrl = publishCallOf(fetchMock)[0] as string;
 
       expect(createUrl).toContain('https://graph.instagram.com/v21.0/');
       expect(createUrl).not.toContain('graph.facebook.com');
@@ -473,9 +537,9 @@ describe('InstagramAdapter', () => {
     });
 
     it('throws AUTH PublishError on 401 from /media create', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
-        mockResponse(401, { error: { message: 'Token expired' } }),
-      ));
+      vi.stubGlobal('fetch', graphFetchMock({
+        create: mockResponse(401, { error: { message: 'Token expired' } }),
+      }));
 
       await expect(
         adapter.publish(
@@ -490,9 +554,9 @@ describe('InstagramAdapter', () => {
     });
 
     it('throws AUTH PublishError on 403 from /media create (permissions)', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
-        mockResponse(403, { error: { message: 'Insufficient permissions' } }),
-      ));
+      vi.stubGlobal('fetch', graphFetchMock({
+        create: mockResponse(403, { error: { message: 'Insufficient permissions' } }),
+      }));
 
       await expect(
         adapter.publish(
@@ -507,9 +571,9 @@ describe('InstagramAdapter', () => {
     });
 
     it('throws NETWORK PublishError on 500 from /media create', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
-        mockResponse(500, { error: { message: 'Server error' } }),
-      ));
+      vi.stubGlobal('fetch', graphFetchMock({
+        create: mockResponse(500, { error: { message: 'Server error' } }),
+      }));
 
       await expect(
         adapter.publish(
@@ -524,11 +588,11 @@ describe('InstagramAdapter', () => {
     });
 
     it('throws VALIDATION PublishError when /media returns error in body', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
-        mockResponse(200, {
+      vi.stubGlobal('fetch', graphFetchMock({
+        create: mockResponse(200, {
           error: { message: 'Invalid image URL' },
         }),
-      ));
+      }));
 
       await expect(
         adapter.publish(
@@ -543,9 +607,9 @@ describe('InstagramAdapter', () => {
     });
 
     it('throws NETWORK PublishError when /media returns no container id', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
-        mockResponse(200, {}),
-      ));
+      vi.stubGlobal('fetch', graphFetchMock({
+        create: mockResponse(200, {}),
+      }));
 
       await expect(
         adapter.publish(
@@ -563,11 +627,10 @@ describe('InstagramAdapter', () => {
       // A 4xx from /media_publish is a content/parameter rejection (permanent) —
       // NOT a retryable NETWORK error. Misclassifying it as NETWORK caused the
       // worker to retry 3× then leave the target stuck in PUBLISHING.
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(mockResponse(200, { id: 'container-1' }))
-        .mockResolvedValueOnce(mockResponse(400, { error: { message: 'bad' } }));
-      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('fetch', graphFetchMock({
+        create: mockResponse(200, { id: 'container-1' }),
+        publish: mockResponse(400, { error: { message: 'bad' } }),
+      }));
 
       await expect(
         adapter.publish(
@@ -585,11 +648,10 @@ describe('InstagramAdapter', () => {
     });
 
     it('throws NETWORK PublishError when /media_publish fails with 5xx (retryable)', async () => {
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(mockResponse(200, { id: 'container-1' }))
-        .mockResolvedValueOnce(mockResponse(500, 'upstream down'));
-      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('fetch', graphFetchMock({
+        create: mockResponse(200, { id: 'container-1' }),
+        publish: mockResponse(500, 'upstream down'),
+      }));
 
       await expect(
         adapter.publish(
@@ -607,12 +669,10 @@ describe('InstagramAdapter', () => {
     });
 
     it('uses userId field as fallback when igUserId is missing (backwards-compat)', async () => {
-      const createResp = mockResponse(200, { id: 'container-1' });
-      const publishResp = mockResponse(200, { id: 'post-1' });
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(createResp)
-        .mockResolvedValueOnce(publishResp);
+      const fetchMock = graphFetchMock({
+        create: mockResponse(200, { id: 'container-1' }),
+        publish: mockResponse(200, { id: 'post-1' }),
+      });
       vi.stubGlobal('fetch', fetchMock);
 
       // saveOAuthConnection stores identity.id as both userId and memberId.
@@ -629,19 +689,17 @@ describe('InstagramAdapter', () => {
         },
       );
 
-      const createCall = fetchMock.mock.calls[0];
+      const createCall = createCallOf(fetchMock);
       expect(createCall[0]).toBe(
         'https://graph.instagram.com/v21.0/17841405822304914/media',
       );
     });
 
     it('uses memberId field as fallback when both igUserId and userId are missing', async () => {
-      const createResp = mockResponse(200, { id: 'container-1' });
-      const publishResp = mockResponse(200, { id: 'post-1' });
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(createResp)
-        .mockResolvedValueOnce(publishResp);
+      const fetchMock = graphFetchMock({
+        create: mockResponse(200, { id: 'container-1' }),
+        publish: mockResponse(200, { id: 'post-1' }),
+      });
       vi.stubGlobal('fetch', fetchMock);
 
       await adapter.publish(
@@ -656,19 +714,17 @@ describe('InstagramAdapter', () => {
         },
       );
 
-      const createCall = fetchMock.mock.calls[0];
+      const createCall = createCallOf(fetchMock);
       expect(createCall[0]).toBe(
         'https://graph.instagram.com/v21.0/17841405822304914/media',
       );
     });
 
     it('builds caption with title, body, URL, and hashtags', async () => {
-      const createResp = mockResponse(200, { id: 'container-1' });
-      const publishResp = mockResponse(200, { id: 'post-1' });
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(createResp)
-        .mockResolvedValueOnce(publishResp);
+      const fetchMock = graphFetchMock({
+        create: mockResponse(200, { id: 'container-1' }),
+        publish: mockResponse(200, { id: 'post-1' }),
+      });
       vi.stubGlobal('fetch', fetchMock);
 
       await adapter.publish(
@@ -685,7 +741,7 @@ describe('InstagramAdapter', () => {
       // Parse the URL-encoded body to extract the caption field properly.
       // URLSearchParams correctly handles + → space and %XX decoding.
       const createBody = new URLSearchParams(
-        fetchMock.mock.calls[0][1].body as string,
+        createCallOf(fetchMock)[1].body as string,
       );
       const caption = createBody.get('caption') || '';
       expect(caption).toContain('My Title');
@@ -738,10 +794,10 @@ describe('InstagramAdapter', () => {
 
     it('does NOT rewrite non-localhost URLs (passes through unchanged)', async () => {
       process.env.PUBLIC_APP_URL = 'https://test-tunnel.ngrok-free.app';
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(mockResponse(200, { id: 'container-1' }))
-        .mockResolvedValueOnce(mockResponse(200, { id: 'post-1' }));
+      const fetchMock = graphFetchMock({
+        create: mockResponse(200, { id: 'container-1' }),
+        publish: mockResponse(200, { id: 'post-1' }),
+      });
       vi.stubGlobal('fetch', fetchMock);
 
       const externalUrl = 'https://images.unsplash.com/photo-12345?w=1080';
@@ -755,7 +811,7 @@ describe('InstagramAdapter', () => {
       );
 
       const createBody = new URLSearchParams(
-        fetchMock.mock.calls[0][1].body as string,
+        createCallOf(fetchMock)[1].body as string,
       );
       const imageUrlSent = createBody.get('image_url');
       expect(imageUrlSent).toBe(externalUrl);
@@ -778,10 +834,10 @@ describe('InstagramAdapter', () => {
 
     it('preserves query string when resolving a RELATIVE /uploads URL against PUBLIC_APP_URL', async () => {
       process.env.PUBLIC_APP_URL = 'https://test-tunnel.example.com';
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(mockResponse(200, { id: 'container-1' }))
-        .mockResolvedValueOnce(mockResponse(200, { id: 'post-1' }));
+      const fetchMock = graphFetchMock({
+        create: mockResponse(200, { id: 'container-1' }),
+        publish: mockResponse(200, { id: 'post-1' }),
+      });
       vi.stubGlobal('fetch', fetchMock);
 
       await adapter.publish(
@@ -794,7 +850,7 @@ describe('InstagramAdapter', () => {
       );
 
       const createBody = new URLSearchParams(
-        fetchMock.mock.calls[0][1].body as string,
+        createCallOf(fetchMock)[1].body as string,
       );
       const imageUrlSent = createBody.get('image_url');
       expect(imageUrlSent).toBe(

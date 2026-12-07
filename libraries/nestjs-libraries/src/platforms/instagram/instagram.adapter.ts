@@ -545,12 +545,21 @@ export class InstagramAdapter implements PlatformAdapter {
     // target FAILED with the human-readable message. The out-of-ratio original
     // is NEVER silently sent to IG again.
     //
-    // Videos (REELS) accept 0.8:1 (4:5) → 1.78:1 (9:16). We cannot cheaply pad
-    // a video (re-encoding is too heavy for the publish path), so we validate
-    // the ratio up-front and REJECT out-of-range videos with a clear VALIDATION
-    // error so the user knows to re-encode locally. If the ratio cannot be read
-    // (sharp + ffprobe both fail), we log a warning and send as-is rather than
-    // blocking the publish.
+    // Videos (REELS) follow Meta's documented reel spec, NOT the feed-image
+    // 0.8–1.91 range. Per Meta's IG User Media reference
+    // (developers.facebook.com, media_type=REELS):
+    //   aspect ratio between 0.01:1 and 10:1 — 9:16 (0.5625) is the
+    //   RECOMMENDED format ("we recommend 9:16 to avoid cropping or blank
+    //   space"), and every vertical reel (9:16, 4:5) + landscape video is
+    //   valid. The previous 0.8–1.78 guard was wrong: it copied the FEED
+    //   IMAGE 4:5→1.78 rules and rejected the exact 9:16 reels Meta
+    //   recommends — the root cause of the backend-log VALIDATION failures
+    //   ("the provided video is 0.563:1 and cannot be published"). Postiz +
+    //   postflare do NOT ratio-gate videos at all (postiz maps Meta's 2207009/
+    //   36003 rejections to a human-readable permanent error instead); we keep
+    //   a guard but only against Meta's documented reel extremes so a hopeless
+    //   video fails fast (before the container create + transcode poll)
+    //   instead of burning a container slot (400/24h cap) on a certain ERROR.
     let publishMediaUrl = mediaUrl;
     if (!isVideo) {
       const normalized = await normalizeInstagramImage(mediaUrl, this._storage);
@@ -559,28 +568,42 @@ export class InstagramAdapter implements PlatformAdapter {
         this.logger.log(`Padded IG image to a supported aspect ratio → ${normalized}`);
       }
     } else {
-      // REELS video ratio guard — reject before wasting a /media create + 60s
-      // transcode poll that ends in ERROR. readVideoAspectRatio returns null
-      // when the ratio cannot be determined (don't block in that case).
-      const videoRatio = await readVideoAspectRatio(mediaUrl, this.logger);
-      if (videoRatio !== null) {
-        const IG_REEL_MIN_RATIO = 0.8; // 4:5
-        const IG_REEL_MAX_RATIO = 1.78; // 9:16
-        if (videoRatio < IG_REEL_MIN_RATIO || videoRatio > IG_REEL_MAX_RATIO) {
+      // REELS video spec guard — reject before wasting a /media create + 60s
+      // transcode poll that ends in ERROR. readVideoDimensions returns null
+      // when dimensions cannot be determined (don't block in that case —
+      // postiz/postflare send unvalidated, Meta judges).
+      const videoDimensions = await readVideoDimensions(mediaUrl, this.logger);
+      if (videoDimensions !== null) {
+        const { width, height } = videoDimensions;
+        const ratio = width / height;
+        // Meta reel spec: aspect ratio 0.01:1 → 10:1, max 1920 horizontal px.
+        const IG_REEL_MIN_RATIO = 0.01;
+        const IG_REEL_MAX_RATIO = 10;
+        const IG_REEL_MAX_WIDTH = 1920;
+        if (ratio < IG_REEL_MIN_RATIO || ratio > IG_REEL_MAX_RATIO) {
           throw new PublishError(
             'VALIDATION',
-            `Instagram REELS requires aspect ratio between 0.8:1 (4:5) and ` +
-              `1.78:1 (9:16); the provided video is ${videoRatio.toFixed(3)}:1 ` +
-              `and cannot be published. Re-encode the video to fit (e.g. ` +
-              `\`ffmpeg -i in.mp4 -vf "scale=1080:-2" -t 60 -c:v libx264 -crf 23 out.mp4\` ` +
-              `for 9:16, or crop/pad to 4:5).`,
+            `Instagram REELS requires an aspect ratio between 0.01:1 and 10:1 ` +
+              `(9:16 vertical is recommended); the provided video is ` +
+              `${width}x${height}px (${ratio.toFixed(3)}:1) and cannot be published. ` +
+              `Re-encode the video to fit (e.g. \`ffmpeg -i in.mp4 -vf "scale=1080:-2" ` +
+              `-c:v libx264 -crf 23 out.mp4\` for 9:16).`,
+          );
+        }
+        if (width > IG_REEL_MAX_WIDTH) {
+          throw new PublishError(
+            'VALIDATION',
+            `Instagram REELS allows a maximum of ${IG_REEL_MAX_WIDTH} horizontal ` +
+              `pixels; the provided video is ${width}x${height}px. Downscale it ` +
+              `(e.g. \`ffmpeg -i in.mp4 -vf "scale=1920:-2" -c:v libx264 -crf 23 out.mp4\`).`,
           );
         }
       } else {
         this.logger.warn(
-          `Could not determine IG REELS video aspect ratio for ${mediaUrl} — ` +
-            `sending the video as-is. Meta may reject it if the ratio is outside ` +
-            `0.8:1–1.78:1.`,
+          `Could not determine IG REELS video dimensions for ${mediaUrl} — ` +
+            `sending the video as-is. Meta may reject it if it falls outside the ` +
+            `reel spec (aspect ratio 0.01:1–10:1, max 1920px wide, 3s–15min, ` +
+            `≤300MB, H.264/HEVC MP4/MOV).`,
         );
       }
     }
@@ -1077,11 +1100,13 @@ async function normalizeInstagramImage(
 }
 
 /**
- * Read a video's aspect ratio (width / height) for IG REELS validation.
+ * Read a video's pixel dimensions (width + height) for IG REELS validation.
  *
- * REELS accepts 0.8:1 (4:5) → 1.78:1 (9:16). Out-of-range videos are rejected
- * by Meta — we surface that BEFORE sending to avoid a wasted /media create +
- * 60s transcode poll that ends in ERROR.
+ * Meta's reel spec (IG User Media reference, media_type=REELS): aspect ratio
+ * 0.01:1 → 10:1 (9:16 recommended), max 1920 horizontal pixels, 3s–15min,
+ * ≤300MB, H.264/HEVC MP4/MOV. Out-of-spec videos are rejected by Meta — we
+ * surface that BEFORE sending to avoid a wasted /media create + 60s transcode
+ * poll that ends in ERROR (container slots are capped at 400 per rolling 24h).
  *
  * Strategy (cheap → expensive):
  *   1. Fetch the bytes + try sharp(buf).metadata() — sharp reads width/height
@@ -1090,16 +1115,17 @@ async function normalizeInstagramImage(
  *   2. Fall back to the `ffprobe` CLI (available on the backend host) reading
  *      the local file path (for /uploads/ URLs) or the public URL directly.
  *   3. Return null if both fail — the caller logs a warning and sends the
- *      video as-is (do not block a publish we cannot validate).
+ *      video as-is (do not block a publish we cannot validate; postiz +
+ *      postflare send unvalidated and let Meta judge).
  *
  * We deliberately do NOT re-encode the video — that is too heavy for the
- * publish path. The caller rejects out-of-range videos with a clear message
+ * publish path. The caller rejects out-of-spec videos with a clear message
  * so the user re-encodes locally.
  */
-async function readVideoAspectRatio(
+async function readVideoDimensions(
   sourceUrl: string,
   logger: Logger,
-): Promise<number | null> {
+): Promise<{ width: number; height: number } | null> {
   // 1. Try sharp on the fetched bytes (works for some formats; most videos
   //    fall through to ffprobe).
   try {
@@ -1108,7 +1134,7 @@ async function readVideoAspectRatio(
       const buf = Buffer.from(await resp.arrayBuffer());
       const meta = await sharp(buf).metadata();
       if (meta.width && meta.height) {
-        return meta.width / meta.height;
+        return { width: meta.width, height: meta.height };
       }
     }
   } catch (err) {
@@ -1160,12 +1186,13 @@ async function readVideoAspectRatio(
       !Number.isNaN(parts[0]) &&
       !Number.isNaN(parts[1])
     ) {
-      return parts[0] / parts[1];
+      return { width: parts[0], height: parts[1] };
     }
   } catch (err) {
     logger.warn(
-      `Could not read IG video aspect ratio via ffprobe for ${sourceUrl}: ${(err as Error).message}. ` +
-        `Sending the video as-is — Meta may reject it if the ratio is outside 0.8:1–1.78:1.`,
+      `Could not read IG REELS video dimensions via ffprobe for ${sourceUrl}: ${(err as Error).message}. ` +
+        `Sending the video as-is — Meta may reject it if it falls outside the ` +
+        `reel spec (aspect ratio 0.01:1–10:1, max 1920px wide).`,
     );
   }
 

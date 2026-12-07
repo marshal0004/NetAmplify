@@ -16,6 +16,12 @@ function mockResponse(status: number, body: unknown): Response {
     headers: new Headers(),
     json: async () => body,
     text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+    // readVideoDimensions / normalizeInstagramImage fetch media bytes via
+    // resp.arrayBuffer() — provide it so media-URL fetches resolve (sharp
+    // then fails to decode the JSON bytes as media and falls through to
+    // ffprobe / returns null, the intended mock behavior here).
+    arrayBuffer: async () =>
+      typeof body === 'string' ? Buffer.from(body) : Buffer.from(JSON.stringify(body)),
   } as Response;
 }
 
@@ -121,6 +127,172 @@ describe('InstagramAdapter publish fixes', () => {
         name: 'PublishError',
         errorClass: 'NETWORK',
       });
+    });
+  });
+
+  describe('publish() REELS video spec guard (Meta: 0.01:1–10:1, max 1920px wide)', () => {
+    /** Spy on child_process.execFile with the adapter's 4-arg call shape:
+     *  execFile('ffprobe', [args], { timeout }, cb). Returns ffprobe csv
+     *  output "WIDTH,HEIGHT" — mirroring the real ffprobe -of csv=p=0. */
+    function mockFfprobeDimensions(width: number, height: number) {
+      const childProcess = require('child_process') as typeof import('child_process');
+      return vi
+        .spyOn(childProcess, 'execFile')
+        .mockImplementation((
+          _cmd: string,
+          _args: readonly string[],
+          _opts: unknown,
+          cb?: (error: Error | null, stdout: string) => void,
+        ) => {
+          (cb as (e: Error | null, out: string) => void)(null, `${width},${height}\n`);
+          return undefined as never;
+        });
+    }
+
+    /** Spy on child_process.execFile so ffprobe fails (dimensions unknown). */
+    function mockFfprobeFailure() {
+      const childProcess = require('child_process') as typeof import('child_process');
+      return vi
+        .spyOn(childProcess, 'execFile')
+        .mockImplementation((
+          _cmd: string,
+          _args: readonly string[],
+          _opts: unknown,
+          cb?: (error: Error | null, stdout: string) => void,
+        ) => {
+          (cb as (e: Error | null, out: string) => void)(new Error('ffprobe failed'), '');
+          return undefined as never;
+        });
+    }
+
+    /**
+     * The production failure in the backend logs: a 9:16 vertical video
+     * (1080x1920 = 0.5625:1) was rejected by the old guard, which wrongly
+     * used the FEED IMAGE range (0.8–1.78). Meta's reel spec explicitly
+     * RECOMMENDS 9:16 ("we recommend 9:16 to avoid cropping or blank space")
+     * and accepts 0.01:1–10:1. This test pins the fix: 9:16 MUST publish.
+     */
+    it('publishes a 9:16 vertical reel (1080x1920, ratio 0.5625) — the exact video the old guard rejected', async () => {
+      mockFfprobeDimensions(1080, 1920);
+
+      const fetchMock = vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/media') && !url.includes('media_publish') && !url.includes('status_code')) {
+          return Promise.resolve(mockResponse(200, { id: 'container-916' }));
+        }
+        if (url.includes('status_code')) {
+          return Promise.resolve(mockResponse(200, { status_code: 'FINISHED' }));
+        }
+        if (url.includes('/media_publish')) {
+          return Promise.resolve(mockResponse(200, { id: 'ig-post-916' }));
+        }
+        // media fetch for readVideoDimensions → junk bytes (sharp fails, falls to ffprobe)
+        return Promise.resolve(mockResponse(200, { not: 'a video' }));
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const result = await adapter.publish(creds, {
+        title: 'My vertical reel',
+        body: '9:16 is the recommended reel format',
+        options: { imageUrl: 'https://cdn.example.com/reel-916.mp4' },
+      });
+
+      expect(result.id).toBe('ig-post-916');
+      // The create-container call must carry video_url + media_type=REELS.
+      const createCall = fetchMock.mock.calls.find(
+        ([u]) => typeof u === 'string' && u.includes('/media') && !u.includes('media_publish') && !u.includes('status_code'),
+      );
+      expect(createCall).toBeDefined();
+      const body = String((createCall![1] as RequestInit).body);
+      expect(body).toContain('media_type=REELS');
+      expect(body).toContain('video_url=');
+    });
+
+    it('publishes a 4:5 video (1080x1350, ratio 0.8) — feed-shaped videos are valid reels too', async () => {
+      mockFfprobeDimensions(1080, 1350);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation((url: string) => {
+          if (url.includes('/media') && !url.includes('media_publish') && !url.includes('status_code')) {
+            return Promise.resolve(mockResponse(200, { id: 'container-45' }));
+          }
+          if (url.includes('status_code')) {
+            return Promise.resolve(mockResponse(200, { status_code: 'FINISHED' }));
+          }
+          if (url.includes('/media_publish')) {
+            return Promise.resolve(mockResponse(200, { id: 'ig-post-45' }));
+          }
+          return Promise.resolve(mockResponse(200, { not: 'a video' }));
+        }),
+      );
+
+      const result = await adapter.publish(creds, {
+        title: 't',
+        body: 'b',
+        options: { imageUrl: 'https://cdn.example.com/reel-45.mp4' },
+      });
+      expect(result.id).toBe('ig-post-45');
+    });
+
+    it('rejects a video wider than 1920px (max horizontal resolution) with VALIDATION', async () => {
+      mockFfprobeDimensions(3840, 2160); // 4K UHD — exceeds Meta's 1920px cap
+
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse(200, { not: 'a video' })));
+
+      await expect(
+        adapter.publish(creds, {
+          title: 't',
+          body: 'b',
+          options: { imageUrl: 'https://cdn.example.com/4k.mp4' },
+        }),
+      ).rejects.toMatchObject({
+        name: 'PublishError',
+        errorClass: 'VALIDATION',
+      });
+    });
+
+    it('rejects an extreme aspect ratio (>10:1) with VALIDATION before wasting a container', async () => {
+      mockFfprobeDimensions(4000, 200); // 20:1 — far outside Meta's 0.01–10 range
+
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse(200, { not: 'a video' })));
+
+      await expect(
+        adapter.publish(creds, {
+          title: 't',
+          body: 'b',
+          options: { imageUrl: 'https://cdn.example.com/banner.mp4' },
+        }),
+      ).rejects.toMatchObject({
+        name: 'PublishError',
+        errorClass: 'VALIDATION',
+      });
+    });
+
+    it('sends the video as-is when dimensions cannot be determined (sharp + ffprobe both fail)', async () => {
+      mockFfprobeFailure();
+
+      const fetchMock = vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/media') && !url.includes('media_publish') && !url.includes('status_code')) {
+          return Promise.resolve(mockResponse(200, { id: 'container-unknown' }));
+        }
+        if (url.includes('status_code')) {
+          return Promise.resolve(mockResponse(200, { status_code: 'FINISHED' }));
+        }
+        if (url.includes('/media_publish')) {
+          return Promise.resolve(mockResponse(200, { id: 'ig-post-unknown' }));
+        }
+        return Promise.resolve(mockResponse(200, { not: 'a video' }));
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      // publish must NOT throw — the video is sent as-is (postiz/postflare
+      // behavior: no client-side gate, Meta judges).
+      const result = await adapter.publish(creds, {
+        title: 't',
+        body: 'b',
+        options: { imageUrl: 'https://cdn.example.com/unreadable.mp4' },
+      });
+      expect(result.id).toBe('ig-post-unknown');
     });
   });
 
