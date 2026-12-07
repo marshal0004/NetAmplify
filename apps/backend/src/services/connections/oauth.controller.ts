@@ -294,13 +294,20 @@ export class OAuthController {
       });
       this._logger.log(`✅ OAuth connection saved: id=${saved.platformUsername}`);
 
-      const redirectUrl = `${returnTo}/dashboard/connections?connected=${platform.toLowerCase()}&username=${encodeURIComponent(saved.platformUsername)}`;
+      // Path of the frontend connections page the browser lands on after
+      // OAuth. The Next.js web app (apps/web) serves /connections; the old
+      // Vite app (apps/frontend) used /dashboard/connections. Default to the
+      // web app route; override with OAUTH_FRONTEND_REDIRECT_PATH for the
+      // Vite app (e.g. "/dashboard/connections").
+      const connectionsPath = process.env.OAUTH_FRONTEND_REDIRECT_PATH || '/connections';
+      const redirectUrl = `${returnTo}${connectionsPath}?connected=${platform.toLowerCase()}&username=${encodeURIComponent(saved.platformUsername)}`;
       res.redirect(302, redirectUrl);
     } catch (e) {
       const errorMsg = e instanceof ServiceError ? e.message : (e instanceof Error ? e.message : 'OAuth callback failed');
       const errorStack = e instanceof Error ? e.stack : '';
       this._logger.error(`❌ OAuth callback failed: ${errorMsg}\n${errorStack || ''}`);
-      res.redirect(302, `${returnTo}/dashboard/connections?error=oauth_failed&message=${encodeURIComponent(errorMsg)}`);
+      const connectionsPath = process.env.OAUTH_FRONTEND_REDIRECT_PATH || '/connections';
+      res.redirect(302, `${returnTo}${connectionsPath}?error=oauth_failed&message=${encodeURIComponent(errorMsg)}`);
     }
   }
 

@@ -54,15 +54,30 @@ export function resolveRequestOrigin(req: HeaderSource): string {
 /**
  * Build the OAuth redirect URI (where the platform sends the browser callback).
  *
- * Precedence (postiz's FRONTEND_URL / postflare's redirectUriFor(base) pattern):
- *   1. PUBLIC_APP_URL env — the registered public origin (ngrok tunnel in
- *      dev, prod URL in prod). Used for ALL platforms, because every console
- *      (Google, Meta, LinkedIn, Twitter) registers this exact URI and the
- *      authorize-step redirect_uri must byte-match it. This is also the only
- *      host guaranteed to be HTTPS, which Instagram/Threads require.
- *   2. Request origin — only when PUBLIC_APP_URL is unset (pure-local dev
- *      with no tunnel). Instagram + Threads reject plain http in this case
- *      (Meta requires HTTPS), which is the historical behavior.
+ * PRIMARY RULE — the redirect_uri MUST be on the SAME origin the browser is
+ * browsing on, because the OAuth state cookie is set by the /start response
+ * on that origin, and cookies are only sent back on the same origin. If the
+ * redirect_uri points at a different origin (e.g. browser on
+ * http://localhost:4200 but redirect_uri on the ngrok tunnel), the callback
+ * lands on the other origin, the browser never sends the state cookie, and
+ * the flow dies with "OAuth state cookie missing" (BAD_STATE). This is the
+ * localhost:4200 + PUBLIC_APP_URL=ngrok incident.
+ *
+ * Both proxies in front of the backend preserve the browsing origin:
+ *   - apps/web's Next.js rewrite forwards x-forwarded-host/-proto,
+ *   - apps/frontend's Vite proxy uses xfwd: true.
+ * So the request origin IS the browsing origin in all supported setups.
+ *
+ * Precedence:
+ *   1. Request origin when x-forwarded-host is present (proxied request) —
+ *      the same-origin rule above; always correct for both dev setups.
+ *   2. PUBLIC_APP_URL env — fallback when NO forwarded host is present
+ *      (backend reached directly / behind a plain load balancer that does
+ *      not forward x-forwarded-host). The registered public origin.
+ *   3. Direct request host — pure-local no-proxy dev.
+ *
+ * Instagram + Threads additionally REQUIRE HTTPS redirect URIs (Meta rejects
+ * http://localhost) — enforced in both branches.
  *
  * The trailing-slash strip matters: PUBLIC_APP_URL="https://x.ngrok-free.dev/"
  * must not produce "...dev//api/oauth/..." — platforms byte-match the
@@ -73,25 +88,29 @@ export function buildOAuthRedirectUri(
   platform: Platform,
   publicAppUrl?: string,
 ): string {
-  const requestOrigin = resolveRequestOrigin(req);
-  if (publicAppUrl) {
-    const base = publicAppUrl.replace(/\/+$/, '');
-    return `${base}/api/oauth/${platform.toLowerCase()}/callback`;
-  }
-  // No PUBLIC_APP_URL configured — fall back to the request origin. Keep the
-  // Meta-family HTTPS guarantee: Instagram/Threads cannot use a plain-http
-  // localhost origin, so fail loud and early instead of sending Google/Meta a
-  // redirect_uri they will reject at the authorize step.
+  // Same-origin rule first: when the request arrives through the frontend
+  // proxy (Next.js rewrite / Vite xfwd), x-forwarded-host carries the origin
+  // the BROWSER is on. The redirect_uri MUST be that origin, or the state
+  // cookie set by /start on the browsing origin is never sent back on the
+  // callback origin (BAD_STATE). Note this deliberately does NOT let
+  // PUBLIC_APP_URL override a known browsing origin — forcing the tunnel
+  // URI while the browser is on localhost is exactly the BAD_STATE incident.
+  const forwardedHost = req.get('x-forwarded-host');
+  const origin = forwardedHost
+    ? resolveRequestOrigin(req)
+    : publicAppUrl && publicAppUrl.trim() !== ''
+      ? publicAppUrl.replace(/\/+$/, '')
+      : resolveRequestOrigin(req);
   if (
     (platform === 'INSTAGRAM' || platform === 'THREADS') &&
-    !requestOrigin.startsWith('https://')
+    !origin.startsWith('https://')
   ) {
     throw new Error(
-      `PUBLIC_APP_URL is not set and the request origin (${requestOrigin}) is not HTTPS. ` +
-        `Instagram/Threads require an HTTPS redirect URI — set PUBLIC_APP_URL (e.g. an ngrok tunnel).`,
+      `The OAuth redirect origin (${origin}) is not HTTPS. ` +
+        `Instagram/Threads require an HTTPS redirect URI — browse the app via HTTPS (e.g. an ngrok tunnel) or set PUBLIC_APP_URL to an HTTPS URL.`,
     );
   }
-  return `${requestOrigin}/api/oauth/${platform.toLowerCase()}/callback`;
+  return `${origin}/api/oauth/${platform.toLowerCase()}/callback`;
 }
 
 /**

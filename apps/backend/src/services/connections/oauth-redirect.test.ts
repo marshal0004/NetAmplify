@@ -70,56 +70,66 @@ describe('resolveRequestOrigin', () => {
 });
 
 describe('buildOAuthRedirectUri', () => {
-  it('Instagram uses PUBLIC_APP_URL (HTTPS required by Meta) when set', () => {
+  it('follows the browsing origin — the state-cookie same-origin rule', () => {
+    // The OAuth state cookie is set by /start on the origin the browser is
+    // on. The redirect_uri MUST point at that same origin or the callback
+    // lands elsewhere and the cookie is never sent back (BAD_STATE incident).
+    // Both the Next.js rewrite (apps/web) and the Vite xfwd proxy
+    // (apps/frontend) forward x-forwarded-host/-proto, so the request origin
+    // IS the browsing origin.
     const uri = buildOAuthRedirectUri(
       req({ 'x-forwarded-proto': 'http', 'x-forwarded-host': 'localhost:4200' }),
-      'INSTAGRAM',
-      'https://subfrac-nonepigram.ngrok-free.dev',
+      'YOUTUBE',
     );
-    expect(uri).toBe(
-      'https://subfrac-nonepigram.ngrok-free.dev/api/oauth/instagram/callback',
-    );
+    expect(uri).toBe('http://localhost:4200/api/oauth/youtube/callback');
   });
 
-  it('YouTube uses PUBLIC_APP_URL — the incident fix (was: request origin → Google Error 400 redirect_uri_mismatch)', () => {
-    // Behind the Vite dev proxy (changeOrigin), the reconstructed request
-    // origin is ALWAYS http://localhost:3000 — which the Google Cloud Console
-    // never had registered when the app is served through ngrok. The
-    // redirect_uri must come from PUBLIC_APP_URL, the one origin registered
-    // in the console, for EVERY platform.
+  it('follows the ngrok origin when browsing through the tunnel', () => {
     const uri = buildOAuthRedirectUri(
-      // exactly the headers from the production incident log
-      req({ 'x-forwarded-proto': 'http', 'x-forwarded-host': 'localhost:3000' }),
+      req({
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'subfractional-nonepigrammatic-harmony.ngrok-free.dev',
+      }),
       'YOUTUBE',
-      'https://subfractional-nonepigrammatic-harmony.ngrok-free.dev',
     );
     expect(uri).toBe(
       'https://subfractional-nonepigrammatic-harmony.ngrok-free.dev/api/oauth/youtube/callback',
     );
   });
 
-  it('Facebook uses PUBLIC_APP_URL when set (same registered-origin rule as YouTube)', () => {
+  it('PUBLIC_APP_URL does NOT override a forwarded browsing origin — forcing it is the BAD_STATE incident', () => {
+    // Browser browses localhost:4200, PUBLIC_APP_URL is the ngrok tunnel.
+    // Forcing the tunnel URI sends the callback to ngrok while the state
+    // cookie sits on localhost → cookie never sent → BAD_STATE. The browsing
+    // origin (forwarded host) must win.
     const uri = buildOAuthRedirectUri(
       req({ 'x-forwarded-proto': 'http', 'x-forwarded-host': 'localhost:4200' }),
-      'FACEBOOK',
-      'https://subfrac-nonepigram.ngrok-free.dev',
+      'YOUTUBE',
+      'https://subfractional-nonepigrammatic-harmony.ngrok-free.dev',
     );
-    expect(uri).toBe(
-      'https://subfrac-nonepigram.ngrok-free.dev/api/oauth/facebook/callback',
-    );
+    expect(uri).toBe('http://localhost:4200/api/oauth/youtube/callback');
   });
 
-  it('LinkedIn + Twitter use PUBLIC_APP_URL when set', () => {
-    for (const platform of ['LINKEDIN', 'TWITTER'] as Platform[]) {
-      const uri = buildOAuthRedirectUri(
-        req({ 'x-forwarded-proto': 'http', 'x-forwarded-host': 'localhost:4200' }),
-        platform,
-        'https://subfrac-nonepigram.ngrok-free.dev',
-      );
-      expect(uri).toBe(
-        `https://subfrac-nonepigram.ngrok-free.dev/api/oauth/${platform.toLowerCase()}/callback`,
-      );
-    }
+  it('PUBLIC_APP_URL is the fallback when NO forwarded host is present (direct/backend-reached deployments)', () => {
+    const uri = buildOAuthRedirectUri(
+      req({ host: 'localhost:3000' }),
+      'YOUTUBE',
+      'https://my-prod.example.com',
+    );
+    expect(uri).toBe('https://my-prod.example.com/api/oauth/youtube/callback');
+  });
+
+  it('YouTube follows the request origin — Google Error 400 redirect_uri_mismatch fix (origin was proxied to localhost:3000)', () => {
+    // Behind the Vite dev proxy WITHOUT xfwd (changeOrigin only), the
+    // reconstructed request origin is ALWAYS http://localhost:3000 — which
+    // the Google Cloud Console never had registered. With xfwd: true (the
+    // actual config) the browsing origin survives and this test pins that.
+    const uri = buildOAuthRedirectUri(
+      // exactly the headers from the production incident log
+      req({ 'x-forwarded-proto': 'http', 'x-forwarded-host': 'localhost:3000' }),
+      'YOUTUBE',
+    );
+    expect(uri).toBe('http://localhost:3000/api/oauth/youtube/callback');
   });
 
   it('falls back to the request origin when PUBLIC_APP_URL is unset (pure-local dev)', () => {
@@ -153,27 +163,37 @@ describe('buildOAuthRedirectUri', () => {
     ).toThrow(/PUBLIC_APP_URL/);
   });
 
+  it('throws mention PUBLIC_APP_URL still when Instagram browsed on plain http (no forwarded host)', () => {
+    expect(() =>
+      buildOAuthRedirectUri(
+        req({ 'x-forwarded-proto': 'http', 'x-forwarded-host': 'localhost:4200' }),
+        'INSTAGRAM',
+      ),
+    ).toThrow(/HTTPS/);
+  });
+
   it('strips a trailing slash from PUBLIC_APP_URL (avoids double-slash "Invalid redirect_uri")', () => {
     // If the user sets PUBLIC_APP_URL="https://my.ngrok-free.dev/" (with a
-    // trailing slash), we must send
+    // trailing slash) and there is no forwarded host (fallback branch), we
+    // must send
     //   "https://my.ngrok-free.dev/api/oauth/instagram/callback"
     // NOT
     //   "https://my.ngrok-free.dev//api/oauth/instagram/callback"  (double slash)
     // Platforms byte-match the registered URI and reject the double-slash
     // form at the authorize step with "Invalid redirect_uri".
     const uri = buildOAuthRedirectUri(
-      req({ 'x-forwarded-proto': 'https', 'x-forwarded-host': 'my.ngrok-free.dev' }),
+      req({ host: 'localhost:3000' }, 'http'),
       'INSTAGRAM',
-      'https://subfrac-nonepigram.ngrok-free.dev/',
+      'https://my.ngrok-free.dev/',
     );
     expect(uri).toBe(
-      'https://subfrac-nonepigram.ngrok-free.dev/api/oauth/instagram/callback',
+      'https://my.ngrok-free.dev/api/oauth/instagram/callback',
     );
   });
 
   it('strips multiple trailing slashes from PUBLIC_APP_URL (Threads)', () => {
     const uri = buildOAuthRedirectUri(
-      req({ 'x-forwarded-proto': 'https', 'x-forwarded-host': 'my.ngrok-free.dev' }),
+      req({ host: 'localhost:3000' }, 'http'),
       'THREADS',
       'https://my.ngrok-free.dev///',
     );

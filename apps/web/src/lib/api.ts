@@ -7,8 +7,16 @@
 // same paths, same response schemas (zod-checked there, typed here).
 // The User type gains an optional `role` for the M8 admin gating.
 
-const BACKEND_URL =
-  process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3000';
+// Same-origin by default: the browser calls /api/* on whatever host it is
+// browsing (localhost:4200 or the ngrok tunnel), and next.config.ts rewrites
+// proxy them to the NestJS backend. This is load-bearing for OAuth: the
+// platform state cookie must be set on the SAME origin the OAuth callback
+// will arrive on (PUBLIC_APP_URL), otherwise the browser never sends it back
+// and the callback fails with "OAuth state cookie missing". Set
+// NEXT_PUBLIC_BACKEND_URL only when the browser must bypass the rewrite and
+// call the backend directly (cross-origin — requires backend CORS, and breaks
+// OAuth through tunnels).
+const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || '';
 
 export class ApiError extends Error {
   constructor(
