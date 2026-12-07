@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f1a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="NetAmplify">
+<title>NetAmplify Bot</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<style>
+  :root{
+    --bg:#0b0f1a; --bg2:#121829; --bubble-bot:#172033; --bubble-user:#3b5bdb;
+    --text:#e7ecf5; --muted:#8b97b1; --accent:#4f7cff; --ok:#16a34a; --warn:#d97706;
+    --err:#dc2626; --line:#1f2a40; --radius:16px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg); color:var(--text);
+    font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    display:flex; flex-direction:column; height:100dvh; overflow:hidden;
+  }
+  header{
+    display:flex; align-items:center; gap:10px; padding:10px 12px;
+    background:var(--bg2); border-bottom:1px solid var(--line);
+    padding-top:max(10px, env(safe-area-inset-top));
+    flex:0 0 auto;
+  }
+  .logo{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,#4f7cff,#9b5cff);
+    display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;font-size:16px}
+  .title{font-weight:700;font-size:16px;letter-spacing:.2px}
+  .status{font-size:11px;color:var(--muted);margin-top:1px}
+  .spacer{flex:1}
+  .iconbtn{background:transparent;border:0;color:var(--text);padding:8px;border-radius:9px;font-size:18px;cursor:pointer}
+  .iconbtn:active{background:var(--bubble-bot)}
+
+  #msgs{flex:1 1 auto; overflow-y:auto; padding:14px 12px 6px; display:flex; flex-direction:column; gap:10px}
+  .row{display:flex; width:100%}
+  .row.bot{justify-content:flex-start}
+  .row.user{justify-content:flex-end}
+  .bubble{
+    max-width:86%; padding:10px 13px; border-radius:var(--radius); font-size:14.5px;
+    word-wrap:break-word; overflow-wrap:anywhere; white-space:pre-wrap;
+  }
+  .row.bot .bubble{background:var(--bubble-bot); border-bottom-left-radius:5px}
+  .row.user .bubble{background:var(--bubble-user); border-bottom-right-radius:5px}
+  .bubble .muted{color:var(--muted);font-size:12.5px;margin-top:4px;display:block}
+  .bubble code{background:#0b1220;padding:1px 5px;border-radius:5px;font-size:12.5px}
+
+  .typing{display:inline-flex;gap:4px;align-items:center}
+  .typing i{width:6px;height:6px;border-radius:50%;background:var(--muted);animation:blink 1.2s infinite}
+  .typing i:nth-child(2){animation-delay:.2s} .typing i:nth-child(3){animation-delay:.4s}
+  @keyframes blink{0%,60%,100%{opacity:.25}30%{opacity:1}}
+
+  .card{background:var(--bubble-bot);border:1px solid var(--line);border-radius:12px;padding:10px;margin:2px 0}
+  .chip{
+    display:inline-flex;align-items:center;gap:5px;font-size:12px;padding:4px 9px;border-radius:20px;
+    background:#0b1220;border:1px solid var(--line);margin:3px 4px 3px 0;color:var(--text);
+  }
+  .chip.ok{border-color:#1f3d2b;color:#7bd99a} .chip.err{border-color:#3d1f24;color:#f3a3a3}
+  .chip.warn{border-color:#3d2f1f;color:#f3c98a} .chip.queued{border-color:#1f2a45;color:#9bb0e8}
+
+  .picks{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+  .pick{
+    display:inline-flex;align-items:center;gap:7px;padding:9px 12px;border-radius:11px;cursor:pointer;
+    background:var(--bg2);border:1px solid var(--line);color:var(--text);font-size:13.5px;user-select:none;
+  }
+  .pick.on{border-color:var(--accent);background:#16223f}
+  .pick .em{font-size:16px}
+  .pick .mark{margin-left:2px;color:var(--accent);font-weight:800}
+
+  .btnbar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+  .btn{
+    background:var(--accent);color:#fff;border:0;border-radius:11px;padding:10px 15px;font-size:14px;font-weight:600;cursor:pointer;
+  }
+  .btn.ghost{background:var(--bg2);color:var(--text);border:1px solid var(--line)}
+  .btn.sm{padding:8px 11px;font-size:13px}
+  .btn:active{filter:brightness(1.12)} .btn:disabled{opacity:.5}
+
+  .pva{display:grid;gap:8px;margin-top:6px}
+  .pv{background:#0b1220;border:1px solid var(--line);border-radius:11px;padding:9px 11px}
+  .pv .ph{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin-bottom:5px}
+  .pv .pt{font-weight:700;font-size:14px;margin-bottom:3px}
+  .pv .pb{font-size:13px;white-space:pre-wrap}
+  .pv .ptags{margin-top:5px}
+  .pv .ptags span{color:var(--accent);font-size:12px;margin-right:6px}
+
+  footer{flex:0 0 auto;border-top:1px solid var(--line);background:var(--bg2);padding:8px 10px;padding-bottom:max(8px,env(safe-area-inset-bottom))}
+  #composer{display:flex;gap:8px;align-items:flex-end}
+  #txtInput{
+    flex:1; background:var(--bg); color:var(--text); border:1px solid var(--line);
+    border-radius:12px; padding:11px 12px; font-size:15px; resize:none; max-height:120px; min-height:44px;
+  }
+  #sendBtn{background:var(--accent);color:#fff;border:0;border-radius:12px;width:46px;height:46px;font-size:18px;cursor:pointer}
+  #sendBtn:disabled{opacity:.4}
+  .quickrow{display:flex;gap:7px;flex-wrap:wrap;margin-top:7px}
+
+  .setupcard{max-width:92%;margin:auto;background:var(--bubble-bot);border:1px solid var(--line);border-radius:16px;padding:16px}
+  .setupcard h2{margin:0 0 4px;font-size:18px}
+  .setupcard p{color:var(--muted);font-size:13px;margin:0 0 14px}
+  .fld{margin-bottom:11px}
+  .fld label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+  .fld input{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:11px 12px;font-size:14px}
+  .fld .hint{font-size:11.5px;color:var(--muted);margin-top:4px}
+  .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--muted);border-top-color:var(--accent);border-radius:50%;animation:sp 1s linear infinite;vertical-align:-2px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  a{color:var(--accent)}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">N</div>
+  <div>
+    <div class="title">NetAmplify Bot</div>
+    <div class="status" id="statusDot">not connected</div>
+  </div>
+  <div class="spacer"></div>
+  <button class="iconbtn" id="newBtn" title="New post" style="display:none">✎</button>
+  <button class="iconbtn" id="histBtn" title="History" style="display:none">⏱</button>
+  <button class="iconbtn" id="setBtn" title="Settings">⚙</button>
+</header>
+
+<main id="msgs"></main>
+
+<footer>
+  <div id="composer">
+    <textarea id="txtInput" rows="1" placeholder="Type a message…" disabled></textarea>
+    <button id="sendBtn" disabled>➤</button>
+  </div>
+  <div class="quickrow" id="quickrow"></div>
+</footer>
+
+<script>
+"use strict";
+/* NetAmplify Bot — a 1MB installable PWA that is just a chat skin over the
+   NetAmplify public API (Authorization: Bearer na_...). No business logic
+   lives here: every action is an HTTP call to /api/public/v1/*. */
+
+const PLATFORM_META = {
+  INSTAGRAM:{n:"Instagram",e:"📷"}, YOUTUBE:{n:"YouTube",e:"▶️"},
+  LINKEDIN:{n:"LinkedIn",e:"💼"}, TWITTER:{n:"X",e:"𝕏"},
+  TWITTER_COOKIE:{n:"X (cookie)",e:"𝕏"}, FACEBOOK:{n:"Facebook",e:"👥"},
+  THREADS:{n:"Threads",e:"🧵"}, TELEGRAM:{n:"Telegram",e:"✈️"},
+  DISCORD:{n:"Discord",e:"🎮"}, DEVTO:{n:"Dev.to",e:"📰"},
+  BLUESKY:{n:"Bluesky",e:"☁️"}, MASTODON:{n:"Mastodon",e:"🐘"},
+  WORDPRESS:{n:"WordPress",e:"✍️"},
+};
+const STORE = { key:"na_bot_key", url:"na_bot_url" };
+
+const state = {
+  apiKey: localStorage.getItem(STORE.key) || "",
+  baseURL: localStorage.getItem(STORE.url) || "http://localhost:3000",
+  connected: [],            // [{platform, username}]
+  draft: {title:"", summary:"", description:""},
+  selected: new Set(),
+  contentMode: null,        // 'same' | 'ai'
+  aiContent: {},            // { PLATFORM: {title, body, tags} }
+  postCardId: null,
+  scheduleAt: null,
+};
+
+const $ = (id)=>document.getElementById(id);
+const msgs = $("msgs");
+
+/* ---------- bubble / control rendering ---------- */
+function el(html){ const t=document.createElement("template"); t.innerHTML=html.trim(); return t.content.firstElementChild; }
+function scroll(){ msgs.scrollTop = msgs.scrollHeight; }
+function bot(html, cls=""){ const r=el(`<div class="row bot"><div class="bubble ${cls}">${html}</div></div>`); msgs.appendChild(r); scroll(); return r.querySelector(".bubble"); }
+function user(text){ const r=el(`<div class="row user"><div class="bubble"></div></div>`); r.querySelector(".bubble").textContent=text; msgs.appendChild(r); scroll(); }
+function typing(){ return bot(`<div class="typing"><i></i><i></i><i></i></div>`); }
+function clearFooter(){ $("composer").style.display="none"; $("quickrow").innerHTML=""; }
+function showComposer(placeholder, onSend, opts={}){
+  const ti=$("txtInput"), sb=$("sendBtn");
+  $("composer").style.display="flex"; $("quickrow").innerHTML="";
+  ti.value=""; ti.placeholder=placeholder; ti.disabled=false; sb.disabled=false;
+  ti.rows=opts.multiline?3:1; ti.style.height="auto";
+  ti.oninput=()=>{ ti.style.height="auto"; ti.style.height=Math.min(ti.scrollHeight,120)+"px"; };
+  const submit=()=>{ const v=ti.value.trim(); if(!v) return; ti.value=""; ti.style.height="auto"; ti.disabled=true; sb.disabled=true; user(v); $("composer").style.display="none"; onSend(v); };
+  ti.onkeydown=(e)=>{ if(e.key==="Enter" && !e.shiftKey){ e.preventDefault(); submit(); } };
+  sb.onclick=submit; ti.focus();
+}
+function quickBtns(btns){ $("composer").style.display="none"; const qr=$("quickrow"); qr.innerHTML="";
+  btns.forEach(b=>{ const bt=el(`<button class="btn ghost sm">${b.label}</button>`); bt.onclick=()=>{ bt.disabled=true; b.fn(); }; qr.appendChild(bt); });
+}
+function buttonsRow(btns){ // inline bot action buttons
+  $("composer").style.display="none";
+  bot(`<div class="btnbar"></div>`).querySelector(".btnbar").replaceChildren(
+    ...btns.map(b=>{ const bt=el(`<button class="btn">${b.label}</button>`); bt.onclick=()=>{ b.fn(); }; return bt; })
+  );
+}
+
+/* ---------- API client ---------- */
+async function api(path, method="GET", body=null){
+  const opt={ method, headers:{ "Authorization":"Bearer "+state.apiKey, "Content-Type":"application/json" } };
+  if(body) opt.body=JSON.stringify(body);
+  let resp;
+  try{ resp=await fetch(state.baseURL.replace(/\/$/,"")+path, opt); }
+  catch(e){ throw new Error("Network error — is the backend running at "+state.baseURL+"? ("+e.message+")"); }
+  const text=await resp.text();
+  let data=null; if(text){ try{ data=JSON.parse(text); }catch{ data={raw:text}; } }
+  if(!resp.ok){
+    const msg = data && (data.error?.message || data.message || (typeof data.error==="string"?data.error:""))
+      || resp.status+" "+resp.statusText;
+    const err=new Error(msg); err.status=resp.status; err.data=data; throw err;
+  }
+  return data;
+}
+
+/* ---------- connection / setup ---------- */
+function setStatus(t, color){ const s=$("statusDot"); s.textContent=t; s.style.color=color||""; }
+
+async function connect(key, url){
+  state.apiKey=key; state.baseURL=url.replace(/\/$/,"");
+  const t=typing(); bot0("Verifying your API key…");
+  try{
+    const conns=await api("/api/public/v1/connections");
+    state.connected=(conns||[]).filter(c=>c.id!=="not-connected" && c.status==="ACTIVE")
+      .map(c=>({platform:c.platform, username:c.platformUsername||c.platform}));
+    t.remove();
+    if(state.connected.length===0){
+      bot("Connected ✓ — but you have <b>no active platform connections</b> yet. Connect Instagram/YouTube/etc. in the NetAmplify dashboard first, then tap ⚙ → Reconnect.");
+      localStorage.setItem(STORE.key, state.apiKey);
+      localStorage.setItem(STORE.url, state.baseURL);
+      setStatus("no platforms","#d97706");
+      quickBtns([{label:"Open dashboard", fn:()=>{ window.open(state.baseURL,"_blank"); }}]);
+      return;
+    }
+    localStorage.setItem(STORE.key, state.apiKey);
+    localStorage.setItem(STORE.url, state.baseURL);
+    setStatus(state.connected.length+" platform"+(state.connected.length>1?"s":"")+"","#16a34a");
+    enterMain();
+  }catch(e){ t.remove(); setStatus("connection failed","#dc2626");
+    bot("Couldn't connect: <b>"+e.message+"</b><br><span class='muted'>Check the API key and base URL. The key must start with <code>na_</code> and the backend must allow this app's origin in CORS (PUBLIC_APP_URL).</span>");
+    showSetup();
+  }
+}
+let botBuf=[]; function bot0(){ /* noop placeholder kept for clarity */ }
+
+function enterMain(){
+  $("newBtn").style.display="inline"; $("histBtn").style.display="inline";
+  msgs.innerHTML="";
+  bot("Hi! I'm your NetAmplify Bot 🤖<br><span class='muted'>I post to every connected platform — straight from chat. What do you want to do?</span>");
+  quickBtns([
+    {label:"✎ New post", fn:startNewPost},
+    {label:"⏱ History", fn:showHistory},
+    {label:"⚙ Settings", fn:showSettings},
+  ]);
+}
+
+/* ---------- new post flow ---------- */
+function startNewPost(){
+  if(state.connected.length===0){ bot("You have no connected platforms. Connect at least one in the dashboard first."); return; }
+  state.draft={title:"",summary:"",description:""};
+  state.selected=new Set(); state.contentMode=null; state.aiContent={}; state.postCardId=null; state.scheduleAt=null;
+  msgs.innerHTML="";
+  bot("New post ✎<br><span class='muted'>I'll guide you through 4 quick steps: content → platforms → copy mode → timing.</span>");
+  askTitle();
+}
+function askTitle(){
+  bot("Step 1/4 — What's the <b>title</b> of your post? (headline, ≤120 chars)");
+  showComposer("Type the title…", (v)=>{
+    if(v.length>120){ bot("Title is too long (max 120). Try again."); askTitle(); return; }
+    state.draft.title=v; askSummary();
+  });
+}
+function askSummary(){
+  bot("Step 2/4 — A <b>one-line summary</b>? (≤200 chars)");
+  showComposer("Type a short summary…", (v)=>{
+    if(v.length>200){ bot("Summary too long (max 200). Try again."); askSummary(); return; }
+    state.draft.summary=v; askDescription();
+  });
+}
+function askDescription(){
+  bot("Step 3/4 — The <b>full caption / description</b>. (Shift+Enter for a new line, Enter to send. ≤5000 chars)");
+  showComposer("Type the full post body…", (v)=>{
+    if(v.length>5000){ bot("Description too long (max 5000). Try again."); askDescription(); return; }
+    state.draft.description=v; pickPlatforms();
+  }, {multiline:true});
+}
+function pickPlatforms(){
+  const list=state.connected.map(c=>PLATFORM_META[c.platform]||{n:c.platform,e:"🔗"}).map((p,i)=>({...p,platform:state.connected[i].platform}));
+  const wrap=el(`<div class="bubble" style="background:var(--bubble-bot);border-bottom-left-radius:5px;max-width:86%"></div>`);
+  wrap.innerHTML=`Step 4/4 — <b>Pick platforms</b>. Tap to toggle, then continue.<div class="picks" id="picks"></div>
+    <div class="btnbar"><button class="btn" id="pcont" disabled>Continue ▸</button></div>`;
+  const row=el(`<div class="row bot"></div>`); row.appendChild(wrap); msgs.appendChild(row);
+  const picks=wrap.querySelector("#picks");
+  list.forEach(p=>{
+    const b=el(`<div class="pick"><span class="em">${p.e}</span>${p.n}</div>`);
+    b.onclick=()=>{
+      if(state.selected.has(p.platform)){ state.selected.delete(p.platform); b.classList.remove("on"); b.querySelector(".mark")?.remove(); }
+      else{ state.selected.add(p.platform); b.classList.add("on"); b.appendChild(el(`<span class="mark">✓</span>`)); }
+      wrap.querySelector("#pcont").disabled = state.selected.size===0;
+    };
+    picks.appendChild(b);
+  });
+  wrap.querySelector("#pcont").onclick=chooseContentMode;
+  scroll();
+}
+function chooseContentMode(){
+  const plats=[...state.selected].map(p=>(PLATFORM_META[p]||{n:p,e:"🔗"}).n).join(", ");
+  bot("Platforms selected: <b>"+plats+"</b>");
+  bot("Content mode — choose one:<br><span class='muted'><b>Same everywhere</b> uses your title/summary/description as-is on every platform. <b>AI per platform</b> generates unique, platform-tuned copy (uses your NetAmplify AI credits).</span>");
+  buttonsRow([
+    {label:"Same content everywhere", fn:()=>{ state.contentMode="same"; createPostCardThen(chooseTiming); }},
+    {label:"AI-generate per platform", fn:()=>{ state.contentMode="ai"; createPostCardThen(generateAI); }},
+  ]);
+}
+async function createPostCardThen(next){
+  const t=typing(); bot0("Creating your post…");
+  try{
+    const card=await api("/api/public/v1/postcards","POST",{
+      title:state.draft.title, summary:state.draft.summary, description:state.draft.description,
+      techStack:[], repoUrl:"", liveUrl:"", imageUrl:"", mediaUrls:[]
+    });
+    state.postCardId=card.id; t.remove();
+    next();
+  }catch(e){ t.remove(); bot("Failed to create post: <b>"+e.message+"</b>"); quickBtns([{label:"Restart", fn:startNewPost}]); }
+}
+async function generateAI(){
+  const platforms=[...state.selected];
+  const t=typing(); bot("Generating unique AI copy per platform… <span class='muted'>(this can take 15-40s)</span>");
+  try{
+    const res=await api("/api/public/v1/postcards/"+state.postCardId+"/generate-ai-content","POST",{platforms});
+    state.aiContent=res.content||{};
+    msgs.lastChild.querySelector(".bubble")?.remove();
+    const wrap=bot("Here's the AI-generated copy per platform. Review and continue.");
+    const grid=el(`<div class="pva"></div>`); wrap.appendChild(grid);
+    platforms.forEach(p=>{
+      const c=state.aiContent[p]||{title:"",body:"",tags:[]};
+      const meta=PLATFORM_META[p]||{n:p,e:"🔗"};
+      const tags=(c.tags||[]).map(t=>`<span>#${escapeHtml(t)}</span>`).join("");
+      grid.appendChild(el(`<div class="pv">
+        <div class="ph">${meta.e} ${meta.n}</div>
+        <div class="pt">${escapeHtml(c.title||state.draft.title)}</div>
+        <div class="pb">${escapeHtml(c.body||"")}</div>
+        <div class="ptags">${tags}</div>
+      </div>`));
+    });
+    buttonsRow([
+      {label:"Use this & continue ▸", fn:chooseTiming},
+      {label:"Regenerate", fn:generateAI},
+    ]);
+  }catch(e){ msgs.lastChild.querySelector(".bubble")?.remove(); bot("AI generation failed: <b>"+e.message+"</b>");
+    buttonsRow([
+      {label:"Use same content instead", fn:()=>{ state.contentMode="same"; chooseTiming(); }},
+      {label:"Retry AI", fn:generateAI},
+    ]); }
+}
+function chooseTiming(){
+  bot("Last step — when should it post?");
+  buttonsRow([
+    {label:"Post now", fn:()=>{ state.scheduleAt=null; doPublish(); }},
+    {label:"Schedule for later", fn:askSchedule},
+  ]);
+}
+function askSchedule(){
+  const wrap=bot("Pick a date & time (in your local timezone):");
+  const inp=el(`<input type="datetime-local" id="dt" style="margin-top:8px;width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-size:15px">`);
+  const min=new Date(Date.now()+60_000); inp.min=min.toISOString().slice(0,16);
+  wrap.appendChild(inp);
+  const bar=el(`<div class="btnbar"></div>`); wrap.appendChild(bar);
+  const go=el(`<button class="btn" disabled>Schedule & publish ▸</button>`); const back=el(`<button class="btn ghost">Back</button>`);
+  bar.appendChild(back); bar.appendChild(go);
+  inp.oninput=()=>{ go.disabled=!inp.value; };
+  back.onclick=chooseTiming;
+  go.onclick=()=>{
+    const v=inp.value; if(!v) return;
+    const iso=new Date(v).toISOString();
+    if(new Date(iso).getTime()<=Date.now()){ bot("That time is in the past. Pick a future time."); return; }
+    state.scheduleAt=iso; doPublish();
+  };
+}
+async function doPublish(){
+  const platforms=[...state.selected].map(p=>{
+    const entry={platform:p};
+    if(state.contentMode==="ai" && state.aiContent[p]){
+      entry.aiContent={title:state.aiContent[p].title||"", body:state.aiContent[p].body, tags:state.aiContent[p].tags||[]};
+    }
+    return entry;
+  });
+  const body={platforms, requestId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()))};
+  if(state.scheduleAt) body.scheduledAt=state.scheduleAt;
+  const t=typing(); bot(state.scheduleAt?("Scheduling your post for "+new Date(state.scheduleAt).toLocaleString()+"…"):"Publishing now…");
+  try{
+    const res=await api("/api/public/v1/postcards/"+state.postCardId+"/publish","POST",body);
+    msgs.lastChild.remove();
+    const post=res.post||res;
+    const targets=post.targets||[];
+    const chips=targets.map(tg=>{
+      const s=(tg.status||"").toUpperCase();
+      const cls=s==="SUCCESS"?"ok":s==="FAILED"?"err":s==="SKIPPED"?"warn":"queued";
+      const meta=PLATFORM_META[tg.platform]||{n:tg.platform,e:"🔗"};
+      const link=tg.platformPostUrl?`<a href="${tg.platformPostUrl}" target="_blank">open ↗</a>`:"";
+      return `<span class="chip ${cls}">${meta.e} ${meta.n} · ${s}${tg.error?" — "+escapeHtml(tg.error):""} ${link}</span>`;
+    }).join("");
+    const head = state.scheduleAt
+      ? `Scheduled ✓ — <b>${new Date(state.scheduleAt).toLocaleString()}</b>`
+      : `Published ✓`;
+    bot(`${head}<br><span class="muted">Post ID: <code>${post.id}</code></span><div style="margin-top:6px">${chips}</div>
+        <span class="muted">QUEUED = will go out at the scheduled time · SUCCESS = live · SKIPPED = e.g. X quota</span>`);
+    setStatus(state.connected.length+" platform"+(state.connected.length>1?"s":""),"#16a34a");
+    quickBtns([
+      {label:"✎ New post", fn:startNewPost},
+      {label:"⏱ History", fn:showHistory},
+    ]);
+  }catch(e){ msgs.lastChild?.remove(); bot("Publish failed: <b>"+e.message+"</b>");
+    quickBtns([{label:"Try again", fn:doPublish},{label:"Restart", fn:startNewPost}]); }
+}
+
+/* ---------- history ---------- */
+async function showHistory(){
+  msgs.innerHTML="";
+  const t=typing(); bot("Loading your recent posts…");
+  try{
+    const res=await api("/api/public/v1/posts?page=1&pageSize=20");
+    const posts=(res.items||res.posts||res||[]); t.remove();
+    if(!posts.length){ bot("No posts yet. Tap “New post” to create your first one."); quickBtns([{label:"✎ New post", fn:startNewPost}]); return; }
+    bot(`Your last ${posts.length} post${posts.length>1?"s":""}:`);
+    posts.forEach(p=>{
+      const targets=(p.targets||[]).map(tg=>{
+        const s=(tg.status||"").toUpperCase();
+        const cls=s==="SUCCESS"?"ok":s==="FAILED"?"err":s==="SKIPPED"?"warn":"queued";
+        const meta=PLATFORM_META[tg.platform]||{n:tg.platform,e:"🔗"};
+        return `<span class="chip ${cls}">${meta.e} ${meta.n} · ${s}</span>`;
+      }).join("");
+      const when = p.scheduledAt ? new Date(p.scheduledAt).toLocaleString() : new Date(p.createdAt).toLocaleString();
+      const card=el(`<div class="card"><div style="display:flex;justify-content:space-between;gap:8px">
+        <b>${escapeHtml(p.postCard?.title||"Post")}</b><span class="muted">${when}</span></div>
+        <div style="margin-top:6px">${targets||'<span class="muted">no targets</span>'}</div></div>`);
+      msgs.appendChild(card);
+    });
+    scroll();
+    quickBtns([{label:"✎ New post", fn:startNewPost},{label:"⚙ Settings", fn:showSettings}]);
+  }catch(e){ t.remove(); bot("Couldn't load history: <b>"+e.message+"</b>"); quickBtns([{label:"Back", fn:enterMain}]); }
+}
+
+/* ---------- settings ---------- */
+function showSettings(){
+  msgs.innerHTML="";
+  bot("Settings<br><span class='muted'>API key: <code>"+maskKey(state.apiKey)+"</code><br>Backend: <code>"+escapeHtml(state.baseURL)+"</code><br>Connected: "+state.connected.length+" platform(s)</span>");
+  quickBtns([
+    {label:"Reconnect / change key", fn:showSetup},
+    {label:"Refresh platforms", fn:async()=>{ await connect(state.apiKey, state.baseURL); }},
+    {label:"Disconnect", fn:()=>{
+      localStorage.removeItem(STORE.key); localStorage.removeItem(STORE.url);
+      state.apiKey=""; state.connected=[]; setStatus("not connected","#8b97b1");
+      $("newBtn").style.display="none"; $("histBtn").style.display="none";
+      bot("Disconnected. API key removed from this device."); showSetup();
+    }},
+  ]);
+}
+function maskKey(k){ if(!k) return "(none)"; if(k.length<=10) return k.slice(0,4)+"••••"; return k.slice(0,6)+"••••••••"+k.slice(-4); }
+
+/* ---------- setup screen ---------- */
+function showSetup(){
+  clearFooter(); $("newBtn").style.display="none"; $("histBtn").style.display="none"; msgs.innerHTML="";
+  const c=el(`<div class="setupcard">
+    <h2>Connect to NetAmplify</h2>
+    <p>Enter your NetAmplify API key (starts with <code>na_</code>) and your backend URL. Create a key in the dashboard under <b>Settings → API keys</b>.</p>
+    <div class="fld"><label>API key</label><input id="inKey" type="text" placeholder="na_..." value="${escapeHtml(state.apiKey)}"></div>
+    <div class="fld"><label>Backend URL</label><input id="inUrl" type="text" placeholder="http://localhost:3000" value="${escapeHtml(state.baseURL)}">
+      <div class="hint">For local dev: http://localhost:3000 · In production: your deployed backend HTTPS URL.</div></div>
+    <button class="btn" id="goBtn">Connect</button>
+    <div class="hint" style="margin-top:10px">Your key is stored only on this device (localStorage) and sent only to your NetAmplify backend.</div>
+  </div>`);
+  const row=el(`<div class="row bot" style="margin:auto"></div>`); row.appendChild(c); msgs.appendChild(row);
+  $("goBtn").onclick=()=>{ const k=$("inKey").value.trim(); const u=$("inUrl").value.trim(); if(!k||!u){ return; } connect(k,u); };
+}
+function escapeHtml(s){ return String(s||"").replace(/[&<>"']/g, ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch])); }
+
+/* ---------- boot ---------- */
+function boot(){
+  $("newBtn").onclick=startNewPost; $("histBtn").onclick=showHistory; $("setBtn").onclick=showSettings;
+  if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catch(()=>{}); }
+  if(state.apiKey && state.baseURL){ connect(state.apiKey, state.baseURL); }
+  else{ showSetup(); }
+}
+document.addEventListener("DOMContentLoaded", boot);
+</script>
+</body>
+</html>

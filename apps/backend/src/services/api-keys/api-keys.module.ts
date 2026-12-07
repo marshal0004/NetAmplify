@@ -10,10 +10,18 @@ import { PublicApiController } from './public-api.controller';
 import { ApiKeyAuthGuard } from './api-key.guard';
 import { ApiKeysRepository } from '@netamplify/nestjs-libraries/database/prisma/api-keys/api-keys.repository';
 import { PublishModule } from '../publish/publish.module';
+import { PostCardsModule } from '../postcards/postcards.module';
+import { ConnectionsModule } from '../connections/connections.module';
+import { AiModule } from '@netamplify/nestjs-libraries/ai/ai.module';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 @Module({
-  imports: [PublishModule], // PublishService for the public publish route
+  // PublishService (publish), PostCardService (create/list), AiService
+  // (generate-ai-content), ConnectionsService (connected-platforms list) —
+  // all user-scoped via the same req.user.id the ApiKeyAuthGuard sets, so the
+  // public v1 tree can mirror the dashboard's postcard + AI flow under
+  // API-key auth instead of JWT.
+  imports: [PublishModule, PostCardsModule, ConnectionsModule, AiModule],
   controllers: [ApiKeysController, PublicApiController],
   providers: [ApiKeysRepository, ApiKeyAuthGuard, JwtAuthGuard],
   exports: [ApiKeysRepository],
