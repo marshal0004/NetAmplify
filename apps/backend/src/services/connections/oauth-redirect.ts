@@ -5,20 +5,29 @@
 // testable without standing up the full Nest request pipeline. The controller
 // delegates to these helpers.
 //
-// Why platform-aware:
-//   - Instagram + Threads REQUIRES HTTPS redirect URIs (Meta rejects
-//     http://localhost), so they must use PUBLIC_APP_URL (ngrok in dev, the
-//     prod URL in prod). Threads is the same Meta OAuth family as Instagram.
-//   - Facebook + LinkedIn + YouTube ACCEPT http://localhost redirect URIs in
-//     their dev console config, so they use the request's actual origin — no
-//     need to register the ngrok domain in FB App Domains, the LinkedIn
-//     console, or the Google Cloud Console.
+// Design (postiz/postflare pattern — a CONFIGURED base URL, never request
+// headers, is the source of truth for the redirect_uri):
+//   - The redirect_uri sent to the platform's authorize endpoint MUST be
+//     registered in that platform's console (Google Cloud Console, Meta
+//     Business login settings, LinkedIn console...). Consoles hold ONE
+//     configured value per environment; deriving it per-request from proxy
+//     headers produces whatever origin the last hop happened to forward —
+//     through the Vite dev proxy (changeOrigin) that is always
+//     http://localhost:3000, which is NOT what any console has registered
+//     when the app is served through the ngrok tunnel. That mismatch was the
+//     root cause of Google's "Error 400: redirect_uri_mismatch" on YouTube
+//     connect.
+//   - Therefore: PUBLIC_APP_URL (the ngrok tunnel in dev, the prod URL in
+//     prod) wins for EVERY platform. The request origin is used ONLY when
+//     PUBLIC_APP_URL is unset (pure-local development without a tunnel).
+//   - Instagram + Threads additionally REQUIRE HTTPS redirect URIs (Meta
+//     rejects http://localhost), so with PUBLIC_APP_URL unset they reject a
+//     plain-http origin — same behavior as before.
 //
-// Why forwarded headers:
-//   The Vite dev proxy uses `changeOrigin: true`, which rewrites the Host
-//   header to the backend target (localhost:3000). With `xfwd: true` on the
-//   proxy, x-forwarded-proto / x-forwarded-host carry the original client
-//   origin, which we prefer here. ngrok also sets these.
+// Why forwarded headers still matter:
+//   The frontend URL (where the BROWSER lands after OAuth) must follow the
+//   origin the browser is actually on — that stays request-derived. ngrok and
+//   Vite's xfwd proxy set x-forwarded-proto / x-forwarded-host.
 
 import type { Platform } from '@prisma/client';
 
@@ -45,11 +54,19 @@ export function resolveRequestOrigin(req: HeaderSource): string {
 /**
  * Build the OAuth redirect URI (where the platform sends the browser callback).
  *
- * - Instagram + Threads: PUBLIC_APP_URL (HTTPS required by Meta) → /api/oauth/<platform>/callback
- *   Falls back to the request origin only if PUBLIC_APP_URL is unset.
- *   Both are Meta-family OAuth and reject http://localhost redirect URIs.
- * - Facebook / LinkedIn / YouTube: the request's actual origin
- *   → /api/oauth/<platform>/callback (localhost works in their dev console).
+ * Precedence (postiz's FRONTEND_URL / postflare's redirectUriFor(base) pattern):
+ *   1. PUBLIC_APP_URL env — the registered public origin (ngrok tunnel in
+ *      dev, prod URL in prod). Used for ALL platforms, because every console
+ *      (Google, Meta, LinkedIn, Twitter) registers this exact URI and the
+ *      authorize-step redirect_uri must byte-match it. This is also the only
+ *      host guaranteed to be HTTPS, which Instagram/Threads require.
+ *   2. Request origin — only when PUBLIC_APP_URL is unset (pure-local dev
+ *      with no tunnel). Instagram + Threads reject plain http in this case
+ *      (Meta requires HTTPS), which is the historical behavior.
+ *
+ * The trailing-slash strip matters: PUBLIC_APP_URL="https://x.ngrok-free.dev/"
+ * must not produce "...dev//api/oauth/..." — platforms byte-match the
+ * registered URI and reject the double slash.
  */
 export function buildOAuthRedirectUri(
   req: HeaderSource,
@@ -57,17 +74,22 @@ export function buildOAuthRedirectUri(
   publicAppUrl?: string,
 ): string {
   const requestOrigin = resolveRequestOrigin(req);
-  // Meta-family platforms (Instagram, Threads) require HTTPS redirect URIs.
-  // Route them to PUBLIC_APP_URL (ngrok in dev, prod URL in prod). All other
-  // OAuth platforms (Facebook, LinkedIn, YouTube) accept http://localhost.
-  if (platform === 'INSTAGRAM' || platform === 'THREADS') {
-    // Strip any trailing slash(es) from PUBLIC_APP_URL. A trailing slash
-    // produces "...ngrok-free.dev//api/oauth/instagram/callback" (double
-    // slash), which Instagram rejects at the authorize step with
-    // "Invalid redirect_uri" because it no longer byte-matches the URI
-    // registered in the Meta console (Business login settings).
-    const base = (publicAppUrl || requestOrigin).replace(/\/+$/, '');
+  if (publicAppUrl) {
+    const base = publicAppUrl.replace(/\/+$/, '');
     return `${base}/api/oauth/${platform.toLowerCase()}/callback`;
+  }
+  // No PUBLIC_APP_URL configured — fall back to the request origin. Keep the
+  // Meta-family HTTPS guarantee: Instagram/Threads cannot use a plain-http
+  // localhost origin, so fail loud and early instead of sending Google/Meta a
+  // redirect_uri they will reject at the authorize step.
+  if (
+    (platform === 'INSTAGRAM' || platform === 'THREADS') &&
+    !requestOrigin.startsWith('https://')
+  ) {
+    throw new Error(
+      `PUBLIC_APP_URL is not set and the request origin (${requestOrigin}) is not HTTPS. ` +
+        `Instagram/Threads require an HTTPS redirect URI — set PUBLIC_APP_URL (e.g. an ngrok tunnel).`,
+    );
   }
   return `${requestOrigin}/api/oauth/${platform.toLowerCase()}/callback`;
 }

@@ -55,6 +55,13 @@ interface OAuthCookiePayload {
   platform: Platform;
   userId: string;
   returnTo: string;
+  /** The exact redirect_uri sent to the authorize endpoint. The token
+   *  exchange at the callback must send the SAME value (Google rejects a
+   *  code exchanged with a different redirect_uri than the one that
+   *  generated it). Pinned here because the callback request arrives from
+   *  the platform's servers and its headers do not reliably reproduce the
+   *  start request's origin resolution. */
+  redirectUri: string;
 }
 
 @Controller('api/oauth')
@@ -130,6 +137,7 @@ export class OAuthController {
         platform,
         userId,
         returnTo,
+        redirectUri,
       };
 
       // Signed httpOnly cookie — secure only when on HTTPS.
@@ -146,20 +154,22 @@ export class OAuthController {
 
     const authUrl = adapter.getAuthUrl(pkce, state, redirectUri);
 
-    // Log the exact redirect_uri + authorize URL. Instagram validates
+    // Log the exact redirect_uri + authorize URL. Platforms validate
     // redirect_uri at the AUTHORIZE step — before any callback reaches this
     // backend — so without this log, a mismatch between the redirect_uri we
-    // send and the URI registered in the Meta console (the #1 cause of
-    // Instagram's "Invalid redirect_uri" error) is completely invisible.
-    // Compare the "redirect_uri SENT" line below, byte-for-byte, against the
-    // URI listed in Meta → Business login settings → OAuth redirect URIs.
+    // send and the URI registered in the platform console (Google Cloud
+    // Console → Credentials → Authorized redirect URIs; Meta → Business
+    // login settings → OAuth redirect URIs; LinkedIn console) is completely
+    // invisible. Compare the "redirect_uri SENT" line below, byte-for-byte,
+    // against the registered URI.
     this._logger.log(
       `[OAuth start] platform=${platform}\n` +
         `  PUBLIC_APP_URL env    : ${JSON.stringify(process.env.PUBLIC_APP_URL ?? '<unset>')}\n` +
         `  request origin (xfwd) : ${resolveRequestOrigin(req)}\n` +
         `  redirect_uri SENT     : ${redirectUri}\n` +
         `  authorize URL         : ${authUrl}\n` +
-        `  >>> redirect_uri SENT must EXACTLY match a URI in Meta → Business login settings → OAuth redirect URIs`,
+        `  >>> redirect_uri SENT must EXACTLY match a URI registered in the platform console ` +
+        `(Google Cloud Console / Meta Business login settings / LinkedIn console)`,
     );
 
     res.redirect(302, authUrl);
@@ -235,7 +245,20 @@ export class OAuthController {
         throw new ServiceError('INTERNAL', `${platform} adapter missing OAuth methods`);
       }
 
-      const redirectUri = buildOAuthRedirectUri(req, platform, process.env.PUBLIC_APP_URL);
+      // Use the redirect_uri PINNED at the start step. Google (and every
+      // RFC 6749 §4.1.3 implementation) requires the token-exchange
+      // redirect_uri to exactly match the one sent to the authorize endpoint
+      // that generated the code. Re-deriving it from the callback request's
+      // headers breaks that guarantee (the callback arrives from the
+      // platform's servers, not through the frontend proxy that carried the
+      // original forwarded headers).
+      const redirectUri = cookie.redirectUri;
+      if (!redirectUri) {
+        throw new ServiceError(
+          'BAD_STATE',
+          'OAuth state cookie is missing the pinned redirect_uri — please try connecting again',
+        );
+      }
       this._logger.log(`Exchanging code for tokens (redirectUri: ${redirectUri})...`);
       const tokens = await adapter.exchangeCode(code, {
         code_verifier: cookie.codeVerifier,
