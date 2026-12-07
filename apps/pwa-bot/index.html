@@ -155,7 +155,7 @@ const state = {
   apiKey: localStorage.getItem(STORE.key) || "",
   baseURL: localStorage.getItem(STORE.url) || "http://localhost:3000",
   connected: [],            // [{platform, username}]
-  draft: {title:"", summary:"", description:""},
+  draft: {title:"", summary:"", description:"", imageUrl:"", mediaUrls:[]},
   selected: new Set(),
   contentMode: null,        // 'same' | 'ai'
   aiContent: {},            // { PLATFORM: {title, body, tags} }
@@ -197,6 +197,17 @@ function buttonsRow(btns){ // inline bot action buttons
 async function api(path, method="GET", body=null){
   const opt={ method, headers:{ "Authorization":"Bearer "+state.apiKey, "Content-Type":"application/json" } };
   if(body) opt.body=JSON.stringify(body);
+  return rawApi(path, opt);
+}
+/* Multipart variant — used by the media upload route (must NOT set
+   Content-Type; the browser supplies the FormData boundary). */
+async function apiUpload(path, file){
+  const fd=new FormData(); fd.append("file", file, file.name||"upload");
+  const opt={ method:"POST", headers:{ "Authorization":"Bearer "+state.apiKey }, body:fd };
+  return rawApi(path, opt);
+}
+async function rawApi(path, opt){
+  opt.headers = Object.assign({}, opt.headers||{});
   let resp;
   try{ resp=await fetch(state.baseURL.replace(/\/$/,"")+path, opt); }
   catch(e){ throw new Error("Network error — is the backend running at "+state.baseURL+"? ("+e.message+")"); }
@@ -246,7 +257,8 @@ function enterMain(){
   bot("Hi! I'm your NetAmplify Bot 🤖<br><span class='muted'>I post to every connected platform — straight from chat. What do you want to do?</span>");
   quickBtns([
     {label:"✎ New post", fn:startNewPost},
-    {label:"⏱ History", fn:showHistory},
+    {label:"⏱ Scheduled", fn:showScheduled},
+    {label:"🕓 History", fn:showHistory},
     {label:"⚙ Settings", fn:showSettings},
   ]);
 }
@@ -254,37 +266,95 @@ function enterMain(){
 /* ---------- new post flow ---------- */
 function startNewPost(){
   if(state.connected.length===0){ bot("You have no connected platforms. Connect at least one in the dashboard first."); return; }
-  state.draft={title:"",summary:"",description:""};
+  state.draft={title:"",summary:"",description:"",imageUrl:"",mediaUrls:[]};
   state.selected=new Set(); state.contentMode=null; state.aiContent={}; state.postCardId=null; state.scheduleAt=null;
   msgs.innerHTML="";
-  bot("New post ✎<br><span class='muted'>I'll guide you through 4 quick steps: content → platforms → copy mode → timing.</span>");
+  bot("New post ✎<br><span class='muted'>I'll guide you through 5 quick steps: content → media → platforms → copy mode → timing.</span>");
   askTitle();
 }
 function askTitle(){
-  bot("Step 1/4 — What's the <b>title</b> of your post? (headline, ≤120 chars)");
+  bot("Step 1/5 — What's the <b>title</b> of your post? (headline, ≤120 chars)");
   showComposer("Type the title…", (v)=>{
     if(v.length>120){ bot("Title is too long (max 120). Try again."); askTitle(); return; }
     state.draft.title=v; askSummary();
   });
 }
 function askSummary(){
-  bot("Step 2/4 — A <b>one-line summary</b>? (≤200 chars)");
+  bot("Step 2/5 — A <b>one-line summary</b>? (≤200 chars)");
   showComposer("Type a short summary…", (v)=>{
     if(v.length>200){ bot("Summary too long (max 200). Try again."); askSummary(); return; }
     state.draft.summary=v; askDescription();
   });
 }
 function askDescription(){
-  bot("Step 3/4 — The <b>full caption / description</b>. (Shift+Enter for a new line, Enter to send. ≤5000 chars)");
+  bot("Step 3/5 — The <b>full caption / description</b>. (Shift+Enter for a new line, Enter to send. ≤5000 chars)");
   showComposer("Type the full post body…", (v)=>{
     if(v.length>5000){ bot("Description too long (max 5000). Try again."); askDescription(); return; }
-    state.draft.description=v; pickPlatforms();
+    state.draft.description=v; askMedia();
   }, {multiline:true});
+}
+
+/* ---------- media attach (image + video) + AI image scan ---------- */
+const MEDIA_ACCEPT = "image/jpeg,image/png,image/gif,image/webp,video/mp4";
+function ensureFileInput(){
+  let inp=$("fileInput");
+  if(!inp){ inp=el(`<input type="file" id="fileInput" accept="${MEDIA_ACCEPT}" style="display:none">`); document.body.appendChild(inp); }
+  return inp;
+}
+function askMedia(){
+  const wrap=bot(`Step 4/5 — Attach <b>media</b> (optional).<br><span class='muted'>Images & videos are uploaded to YOUR NetAmplify backend (your own S3/storage keys). For images you can also run an AI scan — NetAmplify's vision model describes the image, and that description feeds the AI caption generation.</span>
+    <div class="btnbar">
+      <button class="btn" id="mAtt">📎 Attach image / video</button>
+      <button class="btn ghost" id="mSkip">Skip ▸</button>
+    </div>
+    <div id="mList"></div>`);
+  wrap.querySelector("#mSkip").onclick=()=>pickPlatforms();
+  wrap.querySelector("#mAtt").onclick=()=>ensureFileInput().click();
+  ensureFileInput().onchange=async (ev)=>{
+    const f=ev.target.files && ev.target.files[0];
+    ev.target.value="";
+    if(!f) return;
+    const isImg=f.type.startsWith("image/");
+    if(f.size>50*1024*1024){ bot("⚠️ File too large (max 50MB). Pick a smaller one."); return; }
+    const t=typing(); bot("Uploading "+(isImg?"image":"video")+" to NetAmplify…");
+    try{
+      const res=await apiUpload("/api/public/v1/uploads", f);
+      msgs.lastChild.remove(); t.remove();
+      state.draft.mediaUrls.push(res.url);
+      if(isImg && !state.draft.imageUrl) state.draft.imageUrl=res.url;
+      const isVideo=!isImg;
+      const item=el(`<div class="card"><div style="display:flex;justify-content:space-between;gap:8px">
+        <b>${isVideo?"🎥":"🖼"} ${escapeHtml(f.name||"media")}</b><span class="muted">${(f.size/1024/1024).toFixed(2)} MB</span></div>
+        <div class="btnbar" style="margin-top:6px">
+          ${isImg?`<button class="btn ghost sm scanBtn">🔍 Scan image with AI</button>`:""}
+          <button class="btn ghost sm moreBtn">📎 Attach another</button>
+          <button class="btn sm contBtn">Continue ▸</button>
+        </div></div>`);
+      wrap.querySelector("#mList").appendChild(item);
+      if(isImg){
+        item.querySelector(".scanBtn").onclick=async ()=>{
+          const st=typing(); bot("Scanning image with NetAmplify's vision AI… <span class='muted'>(10-25s)</span>");
+          try{
+            const v=await api("/api/public/v1/ai/vision","POST",{imageUrl:res.url});
+            msgs.lastChild.remove(); st.remove();
+            const vb=bot("👁 <b>AI scan result:</b><br>"+escapeHtml(v.description)+`<div class="btnbar"><button class="btn ghost sm">➕ Add to description</button></div>`);
+            vb.querySelector(".btnbar .btn").onclick=()=>{
+              state.draft.description=(state.draft.description?state.draft.description+"\n\n":"")+v.description;
+              bot("Added to your description ✓ <span class='muted'>The AI caption step will also see the image automatically.</span>");
+            };
+          }catch(e){ msgs.lastChild?.remove(); st.remove(); bot("Scan failed: <b>"+e.message+"</b>"); }
+        };
+      }
+      item.querySelector(".moreBtn").onclick=()=>ensureFileInput().click();
+      item.querySelector(".contBtn").onclick=()=>pickPlatforms();
+    }catch(e){ msgs.lastChild?.remove(); t.remove(); bot("Upload failed: <b>"+e.message+"</b>"); }
+  };
 }
 function pickPlatforms(){
   const list=state.connected.map(c=>PLATFORM_META[c.platform]||{n:c.platform,e:"🔗"}).map((p,i)=>({...p,platform:state.connected[i].platform}));
+  const step=state.draft.mediaUrls.length?"5":"4";
   const wrap=el(`<div class="bubble" style="background:var(--bubble-bot);border-bottom-left-radius:5px;max-width:86%"></div>`);
-  wrap.innerHTML=`Step 4/4 — <b>Pick platforms</b>. Tap to toggle, then continue.<div class="picks" id="picks"></div>
+  wrap.innerHTML=`Step ${step}/5 — <b>Pick platforms</b>. Tap to toggle, then continue.<div class="picks" id="picks"></div>
     <div class="btnbar"><button class="btn" id="pcont" disabled>Continue ▸</button></div>`;
   const row=el(`<div class="row bot"></div>`); row.appendChild(wrap); msgs.appendChild(row);
   const picks=wrap.querySelector("#picks");
@@ -314,7 +384,8 @@ async function createPostCardThen(next){
   try{
     const card=await api("/api/public/v1/postcards","POST",{
       title:state.draft.title, summary:state.draft.summary, description:state.draft.description,
-      techStack:[], repoUrl:"", liveUrl:"", imageUrl:"", mediaUrls:[]
+      techStack:[], repoUrl:"", liveUrl:"",
+      imageUrl:state.draft.imageUrl||"", mediaUrls:state.draft.mediaUrls||[]
     });
     state.postCardId=card.id; t.remove();
     next();
@@ -405,10 +476,47 @@ async function doPublish(){
     setStatus(state.connected.length+" platform"+(state.connected.length>1?"s":""),"#16a34a");
     quickBtns([
       {label:"✎ New post", fn:startNewPost},
-      {label:"⏱ History", fn:showHistory},
+      {label:"⏱ Scheduled", fn:showScheduled},
+      {label:"🕓 History", fn:showHistory},
     ]);
   }catch(e){ msgs.lastChild?.remove(); bot("Publish failed: <b>"+e.message+"</b>");
     quickBtns([{label:"Try again", fn:doPublish},{label:"Restart", fn:startNewPost}]); }
+}
+
+/* ---------- scheduled queue + cancel ---------- */
+async function showScheduled(){
+  msgs.innerHTML="";
+  const t=typing(); bot("Loading your scheduled posts…");
+  try{
+    const res=await api("/api/public/v1/posts?page=1&pageSize=50&status=QUEUED");
+    const posts=(res.items||res.posts||res||[]); t.remove();
+    if(!posts.length){ bot("Nothing scheduled right now. Everything you queue will appear here.");
+      quickBtns([{label:"✎ New post", fn:startNewPost},{label:"🕓 History", fn:showHistory}]); return; }
+    bot(`You have ${posts.length} scheduled post${posts.length>1?"s":""}. Tap <b>Cancel</b> to stop one before it goes out.`);
+    posts.forEach(p=>{
+      const targets=(p.targets||[]).map(tg=>{
+        const meta=PLATFORM_META[tg.platform]||{n:tg.platform,e:"🔗"};
+        return `<span class="chip queued">${meta.e} ${meta.n}</span>`;
+      }).join("");
+      const when=p.scheduledAt?new Date(p.scheduledAt).toLocaleString():new Date(p.createdAt).toLocaleString();
+      const card=el(`<div class="card"><div style="display:flex;justify-content:space-between;gap:8px">
+        <b>${escapeHtml(p.postCard?.title||"Post")}</b><span class="muted">${when}</span></div>
+        <div style="margin-top:6px">${targets||'<span class="muted">no targets</span>'}</div>
+        <div class="btnbar" style="margin-top:8px"><button class="btn ghost sm cancelBtn">✖ Cancel this post</button></div></div>`);
+      card.querySelector(".cancelBtn").onclick=async ()=>{
+        const st=typing(); bot("Cancelling…");
+        try{
+          await api("/api/public/v1/posts/"+p.id,"DELETE");
+          msgs.lastChild.remove(); st.remove();
+          bot("Cancelled ✓ <span class='muted'>"+escapeHtml(p.postCard?.title||"Post")+" will not be published.</span>");
+          card.remove();
+        }catch(e){ msgs.lastChild?.remove(); st.remove(); bot("Cancel failed: <b>"+e.message+"</b>"); }
+      };
+      msgs.appendChild(card);
+    });
+    scroll();
+    quickBtns([{label:"✎ New post", fn:startNewPost},{label:"🕓 History", fn:showHistory},{label:"⚙ Settings", fn:showSettings}]);
+  }catch(e){ t.remove(); bot("Couldn't load scheduled posts: <b>"+e.message+"</b>"); quickBtns([{label:"Back", fn:enterMain}]); }
 }
 
 /* ---------- history ---------- */
@@ -416,10 +524,10 @@ async function showHistory(){
   msgs.innerHTML="";
   const t=typing(); bot("Loading your recent posts…");
   try{
-    const res=await api("/api/public/v1/posts?page=1&pageSize=20");
+    const res=await api("/api/public/v1/posts?page=1&pageSize=20&status=SUCCESS");
     const posts=(res.items||res.posts||res||[]); t.remove();
-    if(!posts.length){ bot("No posts yet. Tap “New post” to create your first one."); quickBtns([{label:"✎ New post", fn:startNewPost}]); return; }
-    bot(`Your last ${posts.length} post${posts.length>1?"s":""}:`);
+    if(!posts.length){ bot("No published posts yet. Tap “New post” to create your first one."); quickBtns([{label:"✎ New post", fn:startNewPost}]); return; }
+    bot(`Your last ${posts.length} published post${posts.length>1?"s":""}:`);
     posts.forEach(p=>{
       const targets=(p.targets||[]).map(tg=>{
         const s=(tg.status||"").toUpperCase();
@@ -434,17 +542,21 @@ async function showHistory(){
       msgs.appendChild(card);
     });
     scroll();
-    quickBtns([{label:"✎ New post", fn:startNewPost},{label:"⚙ Settings", fn:showSettings}]);
+    quickBtns([{label:"✎ New post", fn:startNewPost},{label:"⏱ Scheduled", fn:showScheduled},{label:"⚙ Settings", fn:showSettings}]);
   }catch(e){ t.remove(); bot("Couldn't load history: <b>"+e.message+"</b>"); quickBtns([{label:"Back", fn:enterMain}]); }
 }
 
 /* ---------- settings ---------- */
 function showSettings(){
   msgs.innerHTML="";
-  bot("Settings<br><span class='muted'>API key: <code>"+maskKey(state.apiKey)+"</code><br>Backend: <code>"+escapeHtml(state.baseURL)+"</code><br>Connected: "+state.connected.length+" platform(s)</span>");
+  const accts=state.connected.map(c=>{
+    const m=PLATFORM_META[c.platform]||{n:c.platform,e:"🔗"};
+    return `<span class="chip ok">${m.e} ${m.n}${c.username?" · @"+escapeHtml(c.username):""}</span>`;
+  }).join("") || "<span class='muted'>none — connect platforms in the dashboard</span>";
+  bot("Settings<br><span class='muted'>API key: <code>"+maskKey(state.apiKey)+"</code><br>Backend: <code>"+escapeHtml(state.baseURL)+"</code></span><br><b>Connected accounts:</b><div style='margin-top:6px'>"+accts+"</div>");
   quickBtns([
     {label:"Reconnect / change key", fn:showSetup},
-    {label:"Refresh platforms", fn:async()=>{ await connect(state.apiKey, state.baseURL); }},
+    {label:"Refresh accounts", fn:async()=>{ await connect(state.apiKey, state.baseURL); }},
     {label:"Disconnect", fn:()=>{
       localStorage.removeItem(STORE.key); localStorage.removeItem(STORE.url);
       state.apiKey=""; state.connected=[]; setStatus("not connected","#8b97b1");

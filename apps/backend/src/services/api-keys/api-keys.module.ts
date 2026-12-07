@@ -13,15 +13,17 @@ import { PublishModule } from '../publish/publish.module';
 import { PostCardsModule } from '../postcards/postcards.module';
 import { ConnectionsModule } from '../connections/connections.module';
 import { AiModule } from '@netamplify/nestjs-libraries/ai/ai.module';
+import { StorageModule } from '@netamplify/nestjs-libraries/upload/storage.module';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 @Module({
   // PublishService (publish), PostCardService (create/list), AiService
-  // (generate-ai-content), ConnectionsService (connected-platforms list) —
+  // (generate-ai-content + ai/vision), ConnectionsService (connected-platforms
+  // list), StorageModule (STORAGE_PROVIDER for the API-key upload route) —
   // all user-scoped via the same req.user.id the ApiKeyAuthGuard sets, so the
-  // public v1 tree can mirror the dashboard's postcard + AI flow under
-  // API-key auth instead of JWT.
-  imports: [PublishModule, PostCardsModule, ConnectionsModule, AiModule],
+  // public v1 tree can mirror the dashboard's postcard + AI + upload flow
+  // under API-key auth instead of JWT.
+  imports: [PublishModule, PostCardsModule, ConnectionsModule, AiModule, StorageModule],
   controllers: [ApiKeysController, PublicApiController],
   providers: [ApiKeysRepository, ApiKeyAuthGuard, JwtAuthGuard],
   exports: [ApiKeysRepository],

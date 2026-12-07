@@ -339,6 +339,32 @@ export class AiService {
   }
 
   /**
+   * Public VLM endpoint for the PWA/bot surface (POST /api/public/v1/ai/vision).
+   *
+   * Analyzes the given image URL(s) with the same GLM-4.6V-Flash VLM stage the
+   * dashboard AI pipeline uses (analyzeMedia), and returns the raw description
+   * so a thin client can show it / feed it into caption generation. Unlike the
+   * enrichment path this is NOT silent-degrading: the caller asked explicitly
+   * for a scan, so a null result is surfaced as an error the PWA can display.
+   */
+  async describeMedia(mediaUrls: string[]): Promise<{ description: string }> {
+    if (!mediaUrls.length) {
+      throw new ServiceError(
+        'VALIDATION_ERROR',
+        'No media provided — send { "imageUrl": "..." } or { "mediaUrls": [...] }',
+      );
+    }
+    const description = await this.analyzeMedia(mediaUrls);
+    if (!description) {
+      throw new ServiceError(
+        'PLATFORM_NOT_CONFIGURED',
+        'Image scanning unavailable — check that ZAI_API_KEY is set and the media URL is publicly reachable',
+      );
+    }
+    return { description };
+  }
+
+  /**
    * VLM stage — analyze the uploaded media with GLM-4.6V-Flash.
    *
    * Request structure mirrors the VLM skill's createVision call exactly:

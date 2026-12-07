@@ -3,7 +3,7 @@
 //   back to cache offline). This avoids the "stale app after update" trap.
 // - Static assets (icons, manifest): cache-first.
 // - API calls (/api/*) are NEVER intercepted — they must reach the backend live.
-const CACHE = "netamplify-bot-v1";
+const CACHE = "netamplify-bot-v2";
 
 self.addEventListener("install", (e) => {
   e.waitUntil(

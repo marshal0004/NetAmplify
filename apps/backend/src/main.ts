@@ -44,6 +44,10 @@ async function start() {
     process.env.FRONTEND_URL,
     ...(process.env.MAIN_URL ? [process.env.MAIN_URL] : []),
     ...(process.env.PUBLIC_APP_URL ? [process.env.PUBLIC_APP_URL] : []),
+    // the PWA bot (apps/pwa-bot) is served from its own origin (e.g.
+    // http://localhost:8080 or https://bot.example.com) — set PWA_URL to it
+    // so the chat app can call /api/public/v1/* cross-origin.
+    ...(process.env.PWA_URL ? [process.env.PWA_URL] : []),
     // any ngrok session, since ngrok-free rotates the subdomain on every restart
     /\.ngrok(-free)?\.(dev|app)$/i,
   ].filter(Boolean),

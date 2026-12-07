@@ -18,15 +18,56 @@
 //   POST /api/public/v1/postcards/:id/generate-ai-content
 //         → { content: { <Platform>: { title, body, tags } } }
 //
+//   --- M11: media + vision + scheduling controls (API-key equivalents so the
+//   PWA can attach image/video posts, scan images with the VLM, cancel a
+//   scheduled post, and filter history — the same things the JWT dashboard
+//   upload/scan/cancel flow does) ---
+//   POST /api/public/v1/uploads                → multipart upload (image or
+//         video, same multer pipeline as POST /api/upload) → { url, ... }
+//   POST /api/public/v1/ai/vision              → { imageUrl | mediaUrls } →
+//         VLM description (Z.ai GLM-4.6V-Flash, NetAmplify's own keys)
+//   DELETE /api/public/v1/posts/:id            → cancel a scheduled post
+//   GET  /api/public/v1/posts?status=QUEUED    → status-filtered history
+//
 // Reuses PostCardService / AiService / ConnectionsService / PublishService
 // unchanged — the guard sets req.user to the key's owner, so every query
 // stays ownership-scoped (postiz PublicAuthMiddleware setOrg equivalent,
 // single-user form). The AI handler mirrors PostCardController.generateAiContent
 // line-for-line so dashboard and PWA produce identical copy.
 
-import { Body, Controller, Get, HttpCode, Param, Post, Query, Req, UseGuards, Inject } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Query,
+  Req,
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request } from 'express';
+import { unlinkSync } from 'fs';
+import {
+  BadRequestException,
+  PayloadTooLargeException,
+} from '@nestjs/common';
 import { PublishService, type PublishResultView } from '../publish/publish.service';
+import {
+  MAX_FILE_SIZE,
+  uploadStorage,
+  uploadFileFilter,
+  uploadLimits,
+} from '../upload/upload.controller';
+import {
+  STORAGE_PROVIDER,
+  type IStorageProvider,
+} from '@netamplify/nestjs-libraries/upload/storage.interface';
 import { PostCardService, type PostCardView } from '@netamplify/nestjs-libraries/database/prisma/postcards/postcards.service';
 import { AiService, type AiContentMap } from '@netamplify/nestjs-libraries/ai/ai.service';
 import { ConnectionsService, type ConnectionView } from '@netamplify/nestjs-libraries/database/prisma/connections/connections.service';
@@ -51,20 +92,128 @@ export class PublicApiController {
     @Inject(PostCardService) private readonly _postcards: PostCardService,
     @Inject(AiService) private readonly _ai: AiService,
     @Inject(ConnectionsService) private readonly _conn: ConnectionsService,
+    @Inject(STORAGE_PROVIDER) private readonly _storage: IStorageProvider,
   ) {}
 
-  /** GET /api/public/v1/posts — paginated posts of the key's owner. */
+  /**
+   * GET /api/public/v1/posts?page&pageSize&status — paginated posts of the
+   * key's owner. `status` (QUEUED | PUBLISHING | SUCCESS | FAILED | SKIPPED)
+   * filters like the dashboard's history tabs (e.g. status=SUCCESS → the
+   * published archive, status=QUEUED → the scheduled queue).
+   */
   @Get('posts')
   @HttpCode(200)
   async list(
     @Query('page') page: string = '1',
     @Query('pageSize') pageSize: string = '20',
+    @Query('status') status: string = '',
     @Req() req: Request,
   ) {
     try {
       const p = Math.max(1, Number.parseInt(page, 10) || 1);
       const ps = Math.min(50, Math.max(1, Number.parseInt(pageSize, 10) || 20));
-      return await this._publish.list(getUserId(req), p, ps);
+      const filters = status ? { status: status.toUpperCase() } : {};
+      return await this._publish.list(getUserId(req), p, ps, filters);
+    } catch (e) {
+      throw errorMapper(e);
+    }
+  }
+
+  /**
+   * DELETE /api/public/v1/posts/:id — cancel a scheduled post (the PWA's
+   * “/cancel” command). Same contract as the dashboard cancel: only QUEUED
+   * targets are cancelled; everything else is rejected by PublishService.
+   */
+  @Delete('posts/:id')
+  @HttpCode(200)
+  async cancel(@Param('id') id: string, @Req() req: Request) {
+    try {
+      await this._publish.cancel(getUserId(req), id);
+      return { ok: true, id, status: 'CANCELLED' };
+    } catch (e) {
+      throw errorMapper(e);
+    }
+  }
+
+  /**
+   * POST /api/public/v1/uploads — API-key media upload (image or video).
+   *
+   * Mirrors the JWT POST /api/upload line-for-line (same multer disk-storage
+   * engine, extension filter, 50MB cap, storage provider) so the PWA can
+   * attach media to posts exactly like the dashboard does. The guard already
+   * set req.user from the na_ key, so multer's filename callback and the
+   * user-scoped storage provider work unchanged. Response: { url, filename,
+   * size, mimeType }.
+   */
+  @Post('uploads')
+  @HttpCode(200)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: uploadStorage,
+      fileFilter: uploadFileFilter,
+      limits: uploadLimits,
+    }),
+  )
+  async upload(
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Req() req: Request,
+  ) {
+    if (!file) {
+      throw new BadRequestException(
+        'No file found in upload. Use field name "file" (multipart/form-data).',
+      );
+    }
+    if (file.size > MAX_FILE_SIZE) {
+      try {
+        unlinkSync(file.path);
+      } catch {
+        // best-effort cleanup — the validation error is the real signal
+      }
+      throw new PayloadTooLargeException(
+        `File too large. Max size: ${MAX_FILE_SIZE / 1024 / 1024}MB`,
+      );
+    }
+    try {
+      const stored = await this._storage.uploadFile(file, getUserId(req));
+      return {
+        url: stored.url,
+        filename: stored.filename,
+        size: stored.size,
+        mimeType: stored.mimeType,
+      };
+    } catch (e) {
+      throw errorMapper(e);
+    }
+  }
+
+  /**
+   * POST /api/public/v1/ai/vision — scan an image with NetAmplify's VLM
+   * (Z.ai GLM-4.6V-Flash, the same keys/stage the dashboard AI uses).
+   *
+   * Body: { "imageUrl": "https://…" } or { "mediaUrls": ["…", …] } —
+   * typically the URL returned by POST /api/public/v1/uploads. Returns
+   * { description } which the PWA shows and can feed into caption generation.
+   */
+  @Post('ai/vision')
+  @HttpCode(200)
+  async vision(@Body() body: unknown, @Req() req: Request) {
+    try {
+      void req;
+      const b = (body || {}) as { imageUrl?: unknown; mediaUrls?: unknown };
+      const urls: string[] = Array.isArray(b.mediaUrls)
+        ? (b.mediaUrls as unknown[])
+            .filter((u): u is string => typeof u === 'string' && u.length > 0)
+        : [];
+      if (typeof b.imageUrl === 'string' && b.imageUrl.length > 0) {
+        urls.unshift(b.imageUrl);
+      }
+      if (!urls.length) {
+        throw new ServiceError(
+          'VALIDATION_ERROR',
+          'No image provided — send { "imageUrl": "..." } (the URL returned by POST /api/public/v1/uploads)',
+        );
+      }
+      return await this._ai.describeMedia(urls);
     } catch (e) {
       throw errorMapper(e);
     }
