@@ -476,6 +476,43 @@ describe('XCookieAdapter', () => {
       expect(result.url).toBe('https://x.com/me/status/1234567890123');
     });
 
+    // v4 Bug B regression test: when X's CreateTweet API accepts the tweet and
+    // returns a permalink, that response is AUTHORITATIVE — the tweet is
+    // posted. Profile verification must be SKIPPED on this path. Before v4,
+    // a profile-verify false-negative (the article textContent starts with
+    // the author name, not the tweet body) marked a SUCCESSFUL post as a
+    // failure, causing a retry that posted the tweet AGAIN (duplicate).
+    // This test simulates the exact scenario: API returns a permalink, but
+    // the profile page has NO matching article (profileFirstArticleText is
+    // empty / mismatched). The publish MUST still succeed.
+    it('v4: API-accepted-with-permalink succeeds even when profile verification would fail (no duplicate-post trap)', async () => {
+      const body = JSON.stringify({
+        data: {
+          create_tweet: {
+            tweet_results: {
+              result: {
+                rest_id: '2095926963194253312',
+                core: { user_results: { result: { legacy: { screen_name: 'neerajrawatdev' } } } },
+              },
+            },
+          },
+        },
+      });
+      mockPlaywright({
+        editorText: 'Hello world this is my tweet',
+        postButtonEnabled: true,
+        createTweetStatus: 200,
+        createTweetBody: body,
+        // Intentionally NO profileFirstArticleText — simulate the profile
+        // page not rendering the tweet (the false-negative case). Before v4
+        // this would throw "could not be verified on the profile".
+        profileFirstArticleText: '',
+      });
+      const result = await adapter.publish(VALID_CREDS, { body: 'Hello world this is my tweet' });
+      expect(result.id).toBe('2095926963194253312');
+      expect(result.url).toBe('https://x.com/neerajrawatdev/status/2095926963194253312');
+    });
+
     it('applies a dedupe suffix on retry (attempt ≥ 1) and still succeeds', async () => {
       const fake = mockPlaywright({
         editorText: 'Hello world',

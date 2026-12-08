@@ -548,19 +548,22 @@ export class XCookieAdapter implements PlatformAdapter {
           break;
         }
 
-        // Hard failure: 30s elapsed and the CreateTweet request never fired.
-        // At this point the submit's React handler registered (the button
-        // showed disabled — otherwise _submitTweet would have exhausted its
-        // retries and we'd still be here), but X's media pipeline stalled
-        // before sending the GraphQL request. No point waiting longer.
+        // Hard failure: the submit's React handler registered (the button
+        // showed the spinner) but the CreateTweet request never fired. For
+        // text-only tweets this means X stalled — fail at 30s. For media
+        // tweets X's chunked-upload finalization can legitimately take up to
+        // ~40s before the CreateTweet request is sent, so we give media
+        // tweets the full 45s window before declaring a stall.
+        const noRequestTimeoutMs = imageAttached ? 45_000 : 30_000;
         if (
           !createTweetRequestObserved &&
-          Date.now() - submitStartedAt > 30_000
+          Date.now() - submitStartedAt > noRequestTimeoutMs
         ) {
           throw new PublishError(
             'NETWORK',
-            'X accepted the submit (Post button showed the spinner) but never sent the CreateTweet request within 30s — X\'s media pipeline stalled. ' +
-              'Please retry; if it persists, the media file may be rejected by X — try a different image.',
+            imageAttached
+              ? `X accepted the submit (Post button showed the spinner) but never sent the CreateTweet request within 45s — X's media pipeline stalled on this image. The image may be rejected by X — try a different image, or retry.`
+              : `X accepted the submit (Post button showed the spinner) but never sent the CreateTweet request within 30s — X stalled. Please retry; if it persists, reconnect your X account.`,
           );
         }
       }
@@ -570,10 +573,34 @@ export class XCookieAdapter implements PlatformAdapter {
       }
 
       // --- SUCCESS: verify on the profile before returning. ---
-      // Even with a toast or a classified-accepted CreateTweet response, we
-      // confirm the tweet is actually visible on the author's profile. This
-      // closes the "toast fired but no permalink" trust gap.
+      // v4 fix for Bug B (the duplicate-post trap): when X's CreateTweet API
+      // accepted the tweet AND returned a permalink (rest_id), that response
+      // is AUTHORITATIVE — the tweet is posted. Running profile verification
+      // on a confirmed-API-success path is what caused the duplicate: the
+      // verify step failed (X's profile page renders the author name + meta
+      // BEFORE the tweet body, so `article.textContent.startsWith(prefix)`
+      // never matched), a successful post was marked as a failure, and the
+      // retry posted the tweet AGAIN.
+      //
+      // Now: API-accepted-with-permalink → return immediately, no profile
+      // check. Profile verification runs ONLY as a fallback when we have a
+      // toast/UI signal but NO API permalink (the genuine "did it really
+      // post?" case the verify step was designed for).
       if (posted || toastSeen) {
+        if (tweetUrl && /\/status\/\d+/.test(tweetUrl)) {
+          // Authoritative success: X's API returned a real permalink.
+          const tweetId = tweetUrl.match(/\/status\/(\d+)/)?.[1] || 'ui-posted';
+          this._logger.log(
+            `Tweet posted (API-confirmed permalink) — ${tweetUrl} (image attached: ${imageAttached ? 'yes' : 'no'}) — skipping profile verification (API is authoritative)`,
+          );
+          return {
+            id: tweetId,
+            url: tweetUrl,
+          };
+        }
+        // Fallback path: we have a toast/UI signal but no API permalink.
+        // Verify on the profile before trusting the success. This is the
+        // case the verify step was designed for.
         const verified = await this._verifyTweetOnProfile(page, tweetText, createTweetCaptureRef.current);
         if (verified.url) {
           tweetUrl = verified.url;
@@ -667,18 +694,13 @@ export class XCookieAdapter implements PlatformAdapter {
       { timeout: 45_000 },
     );
 
-    // Helper: has the submit registered? Two signals, either is sufficient:
-    //   (a) the CreateTweet/Post request was observed (network proof), OR
-    //   (b) the Post button is now DISABLED (React-handler proof — X disables
-    //       it within ~100ms of a registered submit to show the spinner).
-    const submitRegistered = async (): Promise<boolean> => {
-      if (isRequestObserved()) return true;
+    // Helper: read the Post button's disabled state right now.
+    const buttonDisabledNow = async (): Promise<boolean> => {
       try {
-        const disabled = await page.evaluate((): boolean => {
+        return await page.evaluate((): boolean => {
           const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
           return !!btn && btn.disabled;
         });
-        return disabled === true;
       } catch {
         return false;
       }
@@ -689,6 +711,15 @@ export class XCookieAdapter implements PlatformAdapter {
       // Click the editor first so it has focus, then press Ctrl+Enter. X's
       // React submit handler listens on the editor's keydown; this bypasses
       // the button entirely and is not intercepted by X's loading overlay.
+      //
+      // CRITICAL (v4 fix for Bug A): we capture the button's disabled state
+      // BEFORE the submit. X keeps the button disabled during the chunked
+      // media upload too — so a plain "is the button disabled?" check after
+      // the click is a false positive when the upload is still finalizing.
+      // Instead we look for a TRANSITION: enabled (before) → disabled (after),
+      // which only happens when the submit handler fires. The CreateTweet
+      // request observation is the other, fully-authoritative signal.
+      const disabledBefore = await buttonDisabledNow();
       try {
         const editor = await page.$(
           '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]',
@@ -696,34 +727,36 @@ export class XCookieAdapter implements PlatformAdapter {
         if (editor) {
           await editor.click({ timeout: 3000 });
           await page.waitForTimeout(150);
-          // Ctrl+Enter on the editor. Also try Meta+Enter (macOS) and plain
-          // Enter as a last resort — X's handler accepts all three across
-          // platforms.
+          // Ctrl+Enter on the editor. X's handler accepts Ctrl+Enter (and
+          // Meta+Enter on macOS).
           await page.keyboard.press('Control+Enter');
         }
       } catch { /* best-effort focus */ }
 
-      // --- Step 3: fast submit-registered check (100ms polls for up to 2s). ---
-      // The button-disable signal fires within ~100ms of a registered submit.
-      // If we see it, return immediately — the caller handles the 3-8s
-      // CreateTweet wait.
+      // --- Step 3: fast submit-registered check (100ms polls for up to 2.5s). ---
+      // Proof the submit registered:
+      //   (a) the CreateTweet/Post request was observed (authoritative), OR
+      //   (b) the button TRANSITIONED from enabled→disabled (React-handler
+      //       proof — only a registered submit flips an enabled button to
+      //       disabled; an already-disabled button does not count).
       let registered = false;
-      for (let tick = 0; tick < 20; tick++) {
+      for (let tick = 0; tick < 25; tick++) {
         await page.waitForTimeout(100);
-        if (await submitRegistered()) {
+        if (isRequestObserved()) { registered = true; break; }
+        if (!disabledBefore && (await buttonDisabledNow())) {
           registered = true;
           break;
         }
       }
       if (registered) {
         if (attempt > 1) {
-          this._logger.log(`Submit registered on attempt ${attempt} (button disabled)`);
+          this._logger.log(`Submit registered on attempt ${attempt} (button enabled→disabled transition or CreateTweet observed)`);
         }
         return;
       }
 
       this._logger.warn(
-        `Submit attempt ${attempt}: editor Ctrl+Enter did not register (button still enabled) — force-clicking Post button`,
+        `Submit attempt ${attempt}: editor Ctrl+Enter did not register (button did not transition enabled→disabled) — force-clicking Post button`,
       );
 
       // --- Step 4: force-click fallback. ---
@@ -731,7 +764,9 @@ export class XCookieAdapter implements PlatformAdapter {
       // attach; a plain click() hits the overlay. We defeat this with
       // force:true (skips hit-testing) AND a synthetic JS click() as a
       // belt-and-suspenders fallback. We also dispatch a keyboard Enter on
-      // the button for good measure.
+      // the button for good measure. Re-capture the disabled state before
+      // the force-click so the transition check below is valid.
+      const disabledBeforeForce = await buttonDisabledNow();
       try {
         const postButton = await page.$('button[data-testid="tweetButton"]');
         if (postButton) {
@@ -756,10 +791,13 @@ export class XCookieAdapter implements PlatformAdapter {
         });
       } catch { /* best-effort */ }
 
-      // --- Re-check the submit-registered signal for up to 2s. ---
-      for (let tick = 0; tick < 20; tick++) {
+      // --- Re-check the submit-registered signal for up to 2.5s. ---
+      // Same transition logic: CreateTweet observed, OR the button flipped
+      // from enabled (captured before the force-click) → disabled.
+      for (let tick = 0; tick < 25; tick++) {
         await page.waitForTimeout(100);
-        if (await submitRegistered()) {
+        if (isRequestObserved()) { registered = true; break; }
+        if (!disabledBeforeForce && (await buttonDisabledNow())) {
           registered = true;
           break;
         }
@@ -803,12 +841,13 @@ export class XCookieAdapter implements PlatformAdapter {
   ): Promise<{ ok: boolean; url?: string; reason?: string }> {
     // Derive the visible prefix we expect to find. We must strip the invisible
     // dedupe suffix (ZWSP) and any trailing URL/hashtags are still part of the
-    // tweet — match on the first 40 chars of the visible body so a long URL
-    // line does not defeat the comparison.
+    // tweet — match on the first 30 chars of the visible body so a long URL
+    // line does not defeat the comparison. Use 30 (not 40) so smart-quote /
+    // em-dash differences in the latter half of a short tweet don't break us.
     const visiblePrefix = tweetText
       .replace(/\u200b/g, '')
       .trim()
-      .slice(0, 40)
+      .slice(0, 30)
       .toLowerCase();
     if (visiblePrefix.length === 0) {
       return { ok: false, reason: 'empty tweet text prefix' };
@@ -826,7 +865,10 @@ export class XCookieAdapter implements PlatformAdapter {
           waitUntil: 'domcontentloaded',
           timeout: 30000,
         });
-        await page.waitForTimeout(2500);
+        // v4: X's profile timeline lazy-loads the tweet list asynchronously.
+        // 2.5s was not enough on slow connections — the tweet often had not
+        // rendered when we scanned. 4s gives the timeline time to hydrate.
+        await page.waitForTimeout(4000);
       } else {
         // No screen name from the API response. Try to click the logged-in
         // user's profile link in the left rail (X's "Profile" nav item). If
@@ -853,7 +895,7 @@ export class XCookieAdapter implements PlatformAdapter {
                   waitUntil: 'domcontentloaded',
                   timeout: 30000,
                 });
-                await page.waitForTimeout(2500);
+                await page.waitForTimeout(4000);
                 navigated = true;
                 break;
               }
@@ -863,30 +905,70 @@ export class XCookieAdapter implements PlatformAdapter {
         if (!navigated) {
           // Stay on the current page (X lands on /home after a post) and
           // wait for the timeline to render.
-          await page.waitForTimeout(2500);
+          await page.waitForTimeout(4000);
         }
       }
 
+      // v4 fix for Bug B1: the OLD matcher ran
+      //   article.textContent.startsWith(prefix)
+      // but an article's textContent starts with the author name, handle, and
+      // timestamp ("@neerajrawatdev Neeraj Rawat · 12m 5 3 12 ...") — the tweet
+      // body does NOT start at index 0, so startsWith NEVER matched and every
+      // verify returned false. The new matcher:
+      //   1. Looks at the tweet-body spans specifically
+      //      ([data-testid="tweetText"], the element X wraps the body in),
+      //      not the whole article.
+      //   2. Uses includes() (not startsWith) so leading whitespace, smart
+      //      quotes, or emoji differences don't break the match.
+      //   3. Falls back to scanning the whole article text with includes()
+      //      if no tweetText span is found (older X DOM).
       const found = await page.waitForFunction(
         (prefix: string): boolean => {
-          const articles = Array.from(document.querySelectorAll('[data-testid="primaryColumn"] article, [data-testid="cellInnerDiv"] article'));
+          // Primary: X's tweet-body container.
+          const bodies = Array.from(
+            document.querySelectorAll('[data-testid="tweetText"], [data-testid="tweetTextarea_0"]'),
+          );
+          for (const b of bodies) {
+            const txt = (b.textContent || '').replace(/\u200b/g, '').trim().toLowerCase();
+            if (txt.includes(prefix)) return true;
+          }
+          // Fallback: scan whole articles with includes() (not startsWith).
+          const articles = Array.from(
+            document.querySelectorAll('[data-testid="primaryColumn"] article, [data-testid="cellInnerDiv"] article'),
+          );
           for (const a of articles) {
             const txt = (a.textContent || '').replace(/\u200b/g, '').trim().toLowerCase();
-            if (txt.startsWith(prefix)) return true;
+            if (txt.includes(prefix)) return true;
           }
           return false;
         },
         visiblePrefix,
-        { timeout: 20_000 },
+        { timeout: 25_000 },
       ).catch((): null => null);
 
       if (found) {
         // Capture the permalink of the matching article when possible.
         const permalink = await page.evaluate((prefix: string): string | null => {
-          const articles = Array.from(document.querySelectorAll('[data-testid="primaryColumn"] article, [data-testid="cellInnerDiv"] article'));
+          // Primary: find the tweetText span that matches, then walk up to
+          // its article and grab the /status/ link.
+          const bodies = Array.from(
+            document.querySelectorAll('[data-testid="tweetText"], [data-testid="tweetTextarea_0"]'),
+          );
+          for (const b of bodies) {
+            const txt = (b.textContent || '').replace(/\u200b/g, '').trim().toLowerCase();
+            if (txt.includes(prefix)) {
+              const article = b.closest('article');
+              const link = article?.querySelector('a[href*="/status/"]') as HTMLAnchorElement | null;
+              if (link) return link.href;
+            }
+          }
+          // Fallback: scan articles directly.
+          const articles = Array.from(
+            document.querySelectorAll('[data-testid="primaryColumn"] article, [data-testid="cellInnerDiv"] article'),
+          );
           for (const a of articles) {
             const txt = (a.textContent || '').replace(/\u200b/g, '').trim().toLowerCase();
-            if (txt.startsWith(prefix)) {
+            if (txt.includes(prefix)) {
               const link = a.querySelector('a[href*="/status/"]') as HTMLAnchorElement | null;
               if (link) return link.href;
             }
@@ -895,7 +977,7 @@ export class XCookieAdapter implements PlatformAdapter {
         }, visiblePrefix).catch((): null => null);
         return { ok: true, url: permalink || undefined };
       }
-      return { ok: false, reason: 'tweet not visible on profile within 20s' };
+      return { ok: false, reason: 'tweet not visible on profile within 25s' };
     } catch (e) {
       return {
         ok: false,
