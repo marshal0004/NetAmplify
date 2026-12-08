@@ -74,13 +74,23 @@ interface FakePageConfig {
   swallowClick?: boolean;
 }
 
-function buildFakeDom(cfg: FakePageConfig, currentUrlRef: { url: string }) {
+function buildFakeDom(
+  cfg: FakePageConfig,
+  currentUrlRef: { url: string },
+  isSubmitRegistered: () => boolean = () => false,
+) {
   // Editor element.
   const editorEl = makeNode({ textContent: cfg.editorText ?? 'Hello world' });
-  // Post button.
+  // Post button. The `disabled` flag is dynamic: it is true when the test
+  // config disables it, OR when a submit has registered (v3 _submitTweet
+  // treats a disabled Post button as the fast submit-registered signal).
   const postBtn = makeNode({
     textContent: '',
     disabled: !cfg.postButtonEnabled,
+  });
+  Object.defineProperty(postBtn, 'disabled', {
+    get: () => !cfg.postButtonEnabled || isSubmitRegistered(),
+    configurable: true,
   });
   // Attachment preview.
   const attachmentImg = cfg.attachmentLoaded
@@ -159,7 +169,15 @@ function buildFakeDom(cfg: FakePageConfig, currentUrlRef: { url: string }) {
 function buildFakePage(cfg: FakePageConfig) {
   const currentUrlRef = { url: cfg.composeUrl || 'https://x.com/compose/post' };
   let editorText = cfg.editorText ?? 'Hello world';
-  let clickCount = 0;
+  // v3 _submitTweet treats a disabled Post button as the fast submit-registered
+  // signal. This flag flips true once a submit registers (Ctrl+Enter or click),
+  // so the adapter's button-disabled evaluate returns true — unless swallowClick
+  // is set (the explicit "submit did not register" case).
+  let submitRegistered = false;
+  function registerSubmit() {
+    if (cfg.swallowClick) return; // explicit "submit did not register" case
+    submitRegistered = true;
+  }
 
   let pendingResponse: { url: string; status: number; body: string } | null = null;
   if (cfg.createTweetStatus != null) {
@@ -175,13 +193,13 @@ function buildFakePage(cfg: FakePageConfig) {
 
   // Build the DOM once; we mutate editorText + currentUrlRef.url at runtime
   // and the DOM reads them via closures.
-  const dom = buildFakeDom(cfg, currentUrlRef);
+  const dom = buildFakeDom(cfg, currentUrlRef, () => submitRegistered);
 
   // Helper: re-bind the DOM so editorEl.textContent reflects the live
   // editorText variable. (We rebuild a fresh DOM each evaluate so the editor
   // node picks up the current editorText.)
   function freshDom() {
-    const d = buildFakeDom(cfg, currentUrlRef);
+    const d = buildFakeDom(cfg, currentUrlRef, () => submitRegistered);
     // Override the editor node's textContent getter to return the live value.
     Object.defineProperty(d.editorEl, 'textContent', {
       get: () => editorText,
@@ -198,7 +216,7 @@ function buildFakePage(cfg: FakePageConfig) {
     }),
     url: () => currentUrlRef.url,
     waitForTimeout: vi.fn(async (_ms: number) => {
-      if (clickCount > 0) {
+      if (submitRegistered) {
         if (pendingResponse && responseListener) {
           responseListener({
             url: () => pendingResponse!.url,
@@ -224,7 +242,7 @@ function buildFakePage(cfg: FakePageConfig) {
         return {
           isDisabled: async () => !cfg.postButtonEnabled,
           click: async () => {
-            clickCount += 1;
+            registerSubmit();
             if (cfg.swallowClick) {
               editorText = cfg.editorText ?? 'Hello world';
             }
@@ -307,7 +325,13 @@ function buildFakePage(cfg: FakePageConfig) {
     }),
     keyboard: {
       type: vi.fn(async () => {}),
-      press: vi.fn(async () => {}),
+      press: vi.fn(async (key: string) => {
+        // v3 _submitTweet presses Control+Enter on the editor as the primary
+        // submit. Register it the same way a Post-button click would.
+        if (key && /enter/i.test(key)) {
+          registerSubmit();
+        }
+      }),
     },
     on: vi.fn((event: string, listener: (e: any) => void) => {
       if (event === 'request') requestListener = listener;
@@ -497,7 +521,9 @@ describe('XCookieAdapter', () => {
         postButtonEnabled: true,
         createTweetStatus: 200,
         createTweetBody: body,
-        swallowClick: true,
+        // NOTE: swallowClick is intentionally NOT set. A CreateTweet response
+        // existing means the submit reached X (X received and rejected it),
+        // so the submit must register for the response listener to fire.
       });
       await expect(
         adapter.publish(VALID_CREDS, { body: 'Hello world' }),

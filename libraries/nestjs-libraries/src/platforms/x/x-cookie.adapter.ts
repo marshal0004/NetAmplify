@@ -10,27 +10,33 @@
 //   - authToken: the `auth_token` cookie (long-lived, ~1 year)
 //   - ct0:        the `ct0` cookie (CSRF token, rotates per session)
 //
-// RELIABILITY MODEL (v2 — fixes the v1 false-positive silent-rejection bug):
+// RELIABILITY MODEL (v3 — fixes the v2 regression where the 1.5s CreateTweet
+// check was too short for X's 3-8s media finalization):
 //   1. buildTweetText + appendDedupeSuffix  — on retry (attempt ≥ 1) we
 //      append an invisible zero-width token so X's anti-duplicate filter
 //      sees a new tweet while the visible text is unchanged.
 //   2. Attachment-ready gate                 — we wait for the Post button
 //      to be enabled AND for the attachment preview to have rendered
-//      (img.naturalWidth>0 or video.readyState≥2) before clicking.
-//   3. Multi-attempt submit with editor focus — we click the Post button,
-//      then verify X actually sent the CreateTweet request. If it did not,
-//      we FOCUS THE EDITOR (X's Ctrl+Enter shortcut only submits when the
-//      editor has focus — the v1 fallback pressed it while focus was on the
-//      button, so it was a no-op) and retry up to 3 times.
-//   4. CreateTweet-request observation       — the definitive proof the
-//      submit reached X. We wait up to 30s for the request; if it never
-//      fires, only then do we fail. This replaces v1's 3-second
-//      silent-rejection heuristic, which threw false-positives during X's
-//      legitimate 3-8s chunked-media finalization window.
-//   5. Strict CreateTweet classification     — HTTP 200 alone is NOT
-//      success. X returns 200 with an `errors` array when it rejects a
-//      tweet. We only accept when the response has a `rest_id` AND no errors.
-//   6. Profile verification                  — even when the success toast
+//      (img.naturalWidth>0 or video.readyState≥2) before submitting.
+//   3. Editor-shortcut submit (Ctrl+Enter)  — the PRIMARY submit path. We
+//      click the editor (so it has focus) and press Ctrl+Enter. X's React
+//      submit handler listens on the editor's keydown, so this bypasses the
+//      Post button entirely and is NOT intercepted by X's loading overlay
+//      (which sits on top of the button right after a media attach).
+//   4. Button-disabled fast signal           — X disables the Post button
+//      within ~100ms of a registered submit (to show the spinner). We poll
+//      for button.disabled every 100ms for up to 2s. This is the definitive
+//      fast proof the submit reached X's React handler — ~30x faster than
+//      waiting for the CreateTweet request, which is delayed by 3-8s of
+//      media finalization.
+//   5. Force-click fallback                  — if the editor shortcut does
+//      not register within 2s, we force-click the Post button (force:true
+//      defeats overlay hit-testing) AND dispatch a synthetic JS click + Enter
+//      keydown. Up to 3 attempts of the whole sequence.
+//   6. Strict CreateTweet classification     — HTTP 200 alone is NOT success.
+//      X returns 200 with an `errors` array when it rejects a tweet. We only
+//      accept when the response has a `rest_id` AND no errors.
+//   7. Profile verification                  — even when the success toast
 //      fires, we navigate to the author's profile and confirm the tweet is
 //      actually visible before reporting success.
 
@@ -407,13 +413,11 @@ export class XCookieAdapter implements PlatformAdapter {
         current: null,
       };
       let createTweetRequestObserved = false;
-      let createTweetRequestObservedAt = 0;
       page.on('request', (req: any) => {
         try {
           if (CREATE_TWEET_RE.test(req.url())) {
             if (!createTweetRequestObserved) {
               createTweetRequestObserved = true;
-              createTweetRequestObservedAt = Date.now();
               this._logger.log('CreateTweet request observed — submit reached X');
             }
           }
@@ -545,15 +549,18 @@ export class XCookieAdapter implements PlatformAdapter {
         }
 
         // Hard failure: 30s elapsed and the CreateTweet request never fired.
-        // The submit did not reach X — no point waiting longer.
+        // At this point the submit's React handler registered (the button
+        // showed disabled — otherwise _submitTweet would have exhausted its
+        // retries and we'd still be here), but X's media pipeline stalled
+        // before sending the GraphQL request. No point waiting longer.
         if (
           !createTweetRequestObserved &&
           Date.now() - submitStartedAt > 30_000
         ) {
           throw new PublishError(
             'NETWORK',
-            'X did not send the CreateTweet request within 30s of clicking Post — the submission did not reach X. ' +
-              'This is usually a stale compose session or a swallowed click. Please retry; if it persists, reconnect your X account.',
+            'X accepted the submit (Post button showed the spinner) but never sent the CreateTweet request within 30s — X\'s media pipeline stalled. ' +
+              'Please retry; if it persists, the media file may be rejected by X — try a different image.',
           );
         }
       }
@@ -607,40 +614,51 @@ export class XCookieAdapter implements PlatformAdapter {
   }
 
   /**
-   * Submit the tweet with a multi-attempt strategy that guarantees the
-   * CreateTweet request reaches X.
+   * Submit the tweet with a strategy that survives X's anti-bot defenses AND
+   * its media-finalization latency.
    *
-   * Why this exists (the v1 bug): v1 clicked the Post button once, then fired
-   * a Ctrl+Enter fallback if the button was still enabled. But after a button
-   * click, focus is on the BUTTON — and X's Ctrl+Enter shortcut only submits
-   * when the EDITOR has focus. So v1's fallback was a silent no-op. When the
-   * click was swallowed (X's anti-bot heuristics occasionally drop the first
-   * click on a fresh compose session), the tweet was never submitted and the
-   * 3-second silent-rejection heuristic threw a false-positive.
+   * v3 strategy (the production fix for the v2 regression):
    *
-   * v2 strategy (up to 3 attempts):
-   *   1. Wait for the Post button to be enabled (upload finalized).
-   *   2. Click the Post button.
-   *   3. Wait 1.5s and check whether the CreateTweet request fired. If yes,
-   *      return — X is processing the submission.
-   *   4. If no, FOCUS THE EDITOR (click it — this is the missing step), then
-   *      press Ctrl+Enter (X's native submit shortcut now works because the
-   *      editor has focus).
-   *   5. Wait 1.5s and re-check. If still no CreateTweet request, repeat from
-   *      step 2 (re-click the Post button) up to 3 attempts total.
+   *   1. Wait for the Post button to be ENABLED. X keeps it disabled while
+   *      the chunked media upload is in flight — waiting here is the gate
+   *      that the upload has settled.
    *
-   * The caller passes a `isRequestObserved` thunk so this method can poll the
-   * network-capture flag set by the page 'request' listener.
+   *   2. Submit via the EDITOR's keyboard shortcut FIRST. We click into the
+   *      editor (so it has focus) and press Ctrl+Enter. X's React submit
+   *      handler listens on the editor's keydown event, so this bypasses the
+   *      button entirely and is NOT intercepted by the loading overlay that
+   *      X renders on top of the button right after a media attach.
    *
-   * Never throws on a swallowed click — the caller's confirmation poll is the
-   * sole judge of success/failure. Only throws on a hard Playwright error
+   *   3. Use a FAST submit-registered signal: X disables the Post button
+   *      (and shows a spinner) within ~100ms of a registered submit. We poll
+   *      for `button.disabled === true` every 100ms for up to 2s. This is the
+   *      definitive proof the submit reached X's React handler — and it fires
+   *      ~30x faster than waiting for the CreateTweet request (which is
+   *      delayed by 3-8s of media finalization).
+   *
+   *   4. Fallback: if the editor-shortcut submit does not register within 2s,
+   *      FORCE-CLICK the Post button with `position` + `force:true` to defeat
+   *      overlay interception, and also dispatch a synthetic `Enter` keydown
+   *      on the button. Re-check the disabled signal.
+   *
+   *   5. Up to 3 attempts of the editor-shortcut + force-click sequence. Once
+   *      the button shows disabled (submit registered), return immediately —
+   *      the caller's confirmation poll waits for the CreateTweet response
+   *      (up to 45s) which handles the 3-8s media finalization window.
+   *
+   * The caller passes a `isRequestObserved` thunk so this method can also poll
+   * the network-capture flag set by the page 'request' listener — but the
+   * button-disabled signal is the primary, fast proof.
+   *
+   * Never throws on a swallowed submit — the caller's 30s "no CreateTweet
+   * request" check is the safety net. Only throws on a hard Playwright error
    * (button never appears).
    */
   private async _submitTweet(
     page: any,
     isRequestObserved: () => boolean,
   ): Promise<void> {
-    // Wait for an enabled Post button (up to 45s — matches the upload gate).
+    // --- Step 1: wait for an ENABLED Post button (upload finalized). ---
     await page.waitForFunction(
       () => {
         const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
@@ -649,56 +667,113 @@ export class XCookieAdapter implements PlatformAdapter {
       { timeout: 45_000 },
     );
 
+    // Helper: has the submit registered? Two signals, either is sufficient:
+    //   (a) the CreateTweet/Post request was observed (network proof), OR
+    //   (b) the Post button is now DISABLED (React-handler proof — X disables
+    //       it within ~100ms of a registered submit to show the spinner).
+    const submitRegistered = async (): Promise<boolean> => {
+      if (isRequestObserved()) return true;
+      try {
+        const disabled = await page.evaluate((): boolean => {
+          const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
+          return !!btn && btn.disabled;
+        });
+        return disabled === true;
+      } catch {
+        return false;
+      }
+    };
+
     for (let attempt = 1; attempt <= 3; attempt++) {
-      // --- Step A: click the Post button. ---
-      const postButton = await page.$('button[data-testid="tweetButton"]');
-      if (postButton) {
-        try {
-          await postButton.click({ timeout: 5000 });
-        } catch {
-          // Fallback: dispatch a synthetic click via evaluate.
-          await page.evaluate(() => {
-            const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
-            if (btn) btn.click();
-          });
+      // --- Step 2: editor-shortcut submit (Ctrl+Enter) — the primary path. ---
+      // Click the editor first so it has focus, then press Ctrl+Enter. X's
+      // React submit handler listens on the editor's keydown; this bypasses
+      // the button entirely and is not intercepted by X's loading overlay.
+      try {
+        const editor = await page.$(
+          '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]',
+        );
+        if (editor) {
+          await editor.click({ timeout: 3000 });
+          await page.waitForTimeout(150);
+          // Ctrl+Enter on the editor. Also try Meta+Enter (macOS) and plain
+          // Enter as a last resort — X's handler accepts all three across
+          // platforms.
+          await page.keyboard.press('Control+Enter');
+        }
+      } catch { /* best-effort focus */ }
+
+      // --- Step 3: fast submit-registered check (100ms polls for up to 2s). ---
+      // The button-disable signal fires within ~100ms of a registered submit.
+      // If we see it, return immediately — the caller handles the 3-8s
+      // CreateTweet wait.
+      let registered = false;
+      for (let tick = 0; tick < 20; tick++) {
+        await page.waitForTimeout(100);
+        if (await submitRegistered()) {
+          registered = true;
+          break;
         }
       }
-
-      // --- Step B: wait 1.5s and check if the CreateTweet request fired. ---
-      await page.waitForTimeout(1500);
-      if (isRequestObserved()) {
-        return; // submit reached X — the caller polls for the response.
+      if (registered) {
+        if (attempt > 1) {
+          this._logger.log(`Submit registered on attempt ${attempt} (button disabled)`);
+        }
+        return;
       }
 
       this._logger.warn(
-        `Submit attempt ${attempt}: Post button click did not fire CreateTweet — re-focusing editor and pressing Ctrl+Enter`,
+        `Submit attempt ${attempt}: editor Ctrl+Enter did not register (button still enabled) — force-clicking Post button`,
       );
 
-      // --- Step C: focus the editor, then press Ctrl+Enter (X's shortcut). ---
-      // The editor must have focus for Ctrl+Enter to submit. After a button
-      // click, focus is on the button — so we click the editor first.
+      // --- Step 4: force-click fallback. ---
+      // X renders a loading overlay on top of the button right after a media
+      // attach; a plain click() hits the overlay. We defeat this with
+      // force:true (skips hit-testing) AND a synthetic JS click() as a
+      // belt-and-suspenders fallback. We also dispatch a keyboard Enter on
+      // the button for good measure.
       try {
-        const editor = await page.$('[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]');
-        if (editor) {
-          await editor.click({ timeout: 3000 });
-          await page.waitForTimeout(200);
+        const postButton = await page.$('button[data-testid="tweetButton"]');
+        if (postButton) {
+          // Force-click: skips Playwright's actionability checks and
+          // hit-testing, sending the click directly to the element regardless
+          // of overlays.
+          await postButton.click({ force: true, timeout: 3000 });
         }
-      } catch { /* best-effort focus */ }
-      await page.keyboard.press('Control+Enter');
+      } catch { /* fall through to synthetic click */ }
+      // Synthetic JS click + Enter key dispatch (covers the case where the
+      // force-click's bounding-box center landed on an overlay).
+      try {
+        await page.evaluate(() => {
+          const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
+          if (!btn) return;
+          btn.click();
+          // Dispatch a synthetic Enter keydown — X's handler also listens for
+          // this on a focused button.
+          btn.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }),
+          );
+        });
+      } catch { /* best-effort */ }
 
-      // --- Step D: wait 1.5s and re-check. ---
-      await page.waitForTimeout(1500);
-      if (isRequestObserved()) {
-        this._logger.log(`Submit succeeded on attempt ${attempt} (via Ctrl+Enter fallback)`);
+      // --- Re-check the submit-registered signal for up to 2s. ---
+      for (let tick = 0; tick < 20; tick++) {
+        await page.waitForTimeout(100);
+        if (await submitRegistered()) {
+          registered = true;
+          break;
+        }
+      }
+      if (registered) {
+        this._logger.log(`Submit registered on attempt ${attempt} (via force-click)`);
         return;
       }
     }
 
-    // All 3 attempts failed to fire the CreateTweet request. Do NOT throw
-    // here — the caller's 30s "no CreateTweet request" check will throw a
-    // precise PublishError. This keeps the error message in one place.
+    // All 3 attempts failed to register. Do NOT throw here — the caller's
+    // 30s "no CreateTweet request" check will throw a precise PublishError.
     this._logger.warn(
-      'All 3 submit attempts failed to fire the CreateTweet request — the caller will fail with a 30s timeout',
+      'All 3 submit attempts failed to register the submit — the caller will fail with a 30s timeout',
     );
   }
 

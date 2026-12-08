@@ -37,8 +37,11 @@
 /** X's hard tweet length cap. */
 export const MAX_TWEET_LENGTH = 280;
 
-/** URL pattern for X's GraphQL tweet-creation endpoints (CreateTweet / CreateNote). */
-export const CREATE_TWEET_RE = /\/(?:CreateTweet|CreateNote)(?:\?|$)/;
+/** URL pattern for X's GraphQL tweet-creation endpoints. X has renamed this
+ *  endpoint over time: `CreateTweet` (original), `CreateNote` (notes), and
+ *  `CreatePost` (current 2025+ naming). Match all three so a rename does not
+ *  silently break submit verification. */
+export const CREATE_TWEET_RE = /\/(?:CreateTweet|CreateNote|CreatePost)(?:\?|$)/;
 
 /**
  * Invisible dedupe token appended on retry. A single U+200B (zero-width space)

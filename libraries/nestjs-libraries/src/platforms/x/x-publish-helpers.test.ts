@@ -266,7 +266,15 @@ describe('CREATE_TWEET_RE', () => {
     expect(CREATE_TWEET_RE.test('https://api.x.com/graphql/abc/CreateNote?tag=client')).toBe(true);
   });
 
+  it('matches the CreatePost endpoint (X 2025+ rename, happy)', () => {
+    expect(CREATE_TWEET_RE.test('https://api.x.com/graphql/abc/CreatePost')).toBe(true);
+  });
+
   it('does not match unrelated GraphQL endpoints (edge)', () => {
     expect(CREATE_TWEET_RE.test('https://api.x.com/graphql/abc/HomeTimeline')).toBe(false);
+  });
+
+  it('does not match a similarly-named endpoint like CreateTweetDraft (edge)', () => {
+    expect(CREATE_TWEET_RE.test('https://api.x.com/graphql/abc/CreateTweetDraft')).toBe(false);
   });
 });
