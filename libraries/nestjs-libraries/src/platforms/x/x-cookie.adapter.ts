@@ -39,6 +39,25 @@
 //   7. Profile verification                  — even when the success toast
 //      fires, we navigate to the author's profile and confirm the tweet is
 //      actually visible before reporting success.
+//
+// RELIABILITY MODEL ADDENDUM (v5 — the 12/08/2026 six-failure incident):
+//   8. Media upload capture  — every request/response on X's media upload
+//      pipeline (upload.x.com / upload.twitter.com, /media/upload paths) is
+//      recorded from PAGE CREATION (v4 installed the CreateTweet listener
+//      after the attach — upload traffic was invisible, so every failure
+//      message was a hardcoded guess, e.g. "the image may be rejected").
+//   9. Server-side completion gate — the attachment preview renders from the
+//      LOCAL file; it says nothing about X's servers. v5 waits for the upload
+//      pipeline to reach 'done' (media_id_string + processing succeeded) with
+//      a window scaled to the byte size. 'failed' → immediate error carrying
+//      X's REAL reason, dumped BEFORE submitting — no tweet can exist, so the
+//      BullMQ retry is duplicate-safe by construction.
+//  10. Evidence-based errors   — every failure message states what the media
+//      pipeline was actually doing when the submit stalled (pipeline state +
+//      per-event summary), and ALL failure paths dump diagnostics + a
+//      screenshot. v4's most common production failure path — the 45s stall
+//      throw inside the poll loop — skipped the dump entirely, which is why
+//      production failures showed no evidence.
 
 import { Injectable, Logger } from '@nestjs/common';
 import type {
@@ -63,6 +82,11 @@ import {
   classifySubmitState,
   MAX_TWEET_LENGTH,
   CREATE_TWEET_RE,
+  MEDIA_UPLOAD_RE,
+  classifyMediaUpload,
+  sizeAwareUploadWindowMs,
+  summarizeMediaPipeline,
+  type MediaUploadEvent,
   type CreateTweetClassification,
   type ComposeDiagnostics,
   type SubmitState,
@@ -239,6 +263,79 @@ export class XCookieAdapter implements PlatformAdapter {
 
       const page = await context.newPage();
 
+      // --- v5: install ALL network capture at page creation. ---
+      // v4 registered the CreateTweet listeners AFTER the media attach step,
+      // so X's upload traffic (INIT/APPEND/FINALIZE on upload.x.com) was
+      // never observed — a stalled upload was invisible and every failure
+      // message was a hardcoded guess. We now record every event on the
+      // media pipeline from t0, and the CreateTweet capture stays exactly
+      // where it was (only its installation moves earlier).
+      const mediaUploadEvents: MediaUploadEvent[] = [];
+      const captureT0 = Date.now();
+      const createTweetCaptureRef: { current: { status: number; body: string | null } | null } = {
+        current: null,
+      };
+      let createTweetRequestObserved = false;
+      page.on('request', (req: any) => {
+        try {
+          const url = req.url();
+          if (CREATE_TWEET_RE.test(url)) {
+            if (!createTweetRequestObserved) {
+              createTweetRequestObserved = true;
+              this._logger.log('CreateTweet request observed — submit reached X');
+            }
+            return;
+          }
+          if (MEDIA_UPLOAD_RE.test(url)) {
+            mediaUploadEvents.push({
+              ts: Date.now() - captureT0,
+              kind: 'request',
+              method: req.method(),
+              url,
+            });
+          }
+        } catch { /* capture must never break the publish */ }
+      });
+      page.on('response', (resp: any) => {
+        try {
+          const url = resp.url();
+          if (CREATE_TWEET_RE.test(url)) {
+            const status = resp.status();
+            resp
+              .text()
+              .then((body: string) => {
+                createTweetCaptureRef.current = { status, body: (body || '').slice(0, 8000) };
+              })
+              .catch(() => {
+                createTweetCaptureRef.current = { status, body: null };
+              });
+            return;
+          }
+          if (MEDIA_UPLOAD_RE.test(url)) {
+            const status = resp.status();
+            const evt: MediaUploadEvent = {
+              ts: Date.now() - captureT0,
+              kind: 'response',
+              method: resp.request()?.method?.() || 'GET',
+              url,
+              status,
+            };
+            mediaUploadEvents.push(evt);
+            // Small bodies (upload.json responses are ~100-400 bytes): read
+            // the body best-effort. A failed read is non-fatal — the status
+            // line alone still classifies.
+            try {
+              resp
+                .text()
+                .then((body: string) => {
+                  evt.body = (body || '').slice(0, 500) || undefined;
+                })
+                .catch(() => { /* body read is best-effort */ });
+            } catch { /* best-effort */ }
+          }
+        } catch { /* capture must never break the publish */ }
+      });
+
       // Navigate to compose page. 90s timeout — accounts for slow networks
       // where loading x.com (which downloads MBs of JS bundles) takes longer
       // than 30s.
@@ -297,12 +394,16 @@ export class XCookieAdapter implements PlatformAdapter {
       // --- Attach media (if provided) ---
       const mediaUrl = opts.imageUrl;
       let imageAttached = false;
-      let expectedAttachmentCount = 0;
+      // Hoisted to publish() scope: the confirmation poll (below) needs the
+      // byte size for its size-aware stall window and the pipeline events for
+      // evidence-based error messages, whether or not media was attached.
+      let mediaBytes = 0;
       if (mediaUrl) {
         const isVideo = isVideoMedia(mediaUrl);
         this._logger.log(
           `Media URL provided, attempting to attach: ${mediaUrl} (type: ${isVideo ? 'video' : 'image'})`
         );
+        let mediaError: string | null = null;
         try {
           let mediaBuffer: Buffer;
           let ext: string;
@@ -323,6 +424,7 @@ export class XCookieAdapter implements PlatformAdapter {
             ext = resolveMediaExtension(mediaUrl, contentType, isVideo);
             this._logger.log(`Downloaded media via HTTP (${mediaBuffer.byteLength} bytes)`);
           }
+          mediaBytes = mediaBuffer.byteLength;
 
           const tmpDir = os.tmpdir();
           const tmpPath = path.join(tmpDir, `tweet-media-${Date.now()}.${ext}`);
@@ -354,12 +456,8 @@ export class XCookieAdapter implements PlatformAdapter {
           } else {
             await fileInput.setInputFiles(tmpPath);
             this._logger.log(`setInputFiles() called via selector: ${usedSelector}`);
-            // Wait for the attachment preview to FULLY render. The old code
-            // waited for the [data-testid="attachments"] container to appear,
-            // but X renders that container before the media is processed —
-            // clicking Post in that window dropped the submission. We now
-            // wait for the actual preview element (img or video) to be
-            // loaded: img.naturalWidth>0 or video.readyState≥2.
+            // Wait for the attachment preview to FULLY render (local render
+            // only — see the v5 gate below for the server-side truth).
             try {
               await page.waitForFunction(
                 (): boolean => {
@@ -377,11 +475,7 @@ export class XCookieAdapter implements PlatformAdapter {
                 },
                 { timeout: 45_000 },
               );
-              // Extra settle beat for the upload pipeline to register the
-              // attachment server-side (chunked upload → PROCESSING → DONE).
-              await page.waitForTimeout(2000);
               imageAttached = true;
-              expectedAttachmentCount = 1;
               this._logger.log('Media attached successfully (preview rendered + loaded)');
             } catch {
               this._logger.warn(
@@ -392,51 +486,102 @@ export class XCookieAdapter implements PlatformAdapter {
 
           try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
         } catch (e) {
+          mediaError = e instanceof Error ? e.message : String(e);
           this._logger.warn(
-            `Media attachment failed: ${e instanceof Error ? e.message : String(e)}. ` +
+            `Media attachment failed: ${mediaError}. ` +
               `Tweet will be posted as text-only.`,
           );
+        }
+
+        // --- v5: server-side upload completion gate ---------------------
+        // The preview rendering is LOCAL (from the file we injected). X's
+        // compose defers the CreateTweet request until its background upload
+        // to upload.x.com completes. v4's fixed 2s settle beat was tuned by
+        // luck on 27–60KB files; a 152KB upload can still be mid-flight, and
+        // submitting then means X's handler waits on an unfinished upload —
+        // the exact signature of the 12/08 incident (submit registered, no
+        // CreateTweet, no alert, 45s silence).
+        //
+        // Gate policy, in order:
+        //   1. Poll classifyMediaUpload() every 500ms.
+        //   2. 'done'   → proceed to submit (gate passed).
+        //   3. 'failed' → DUMP + throw BEFORE submitting. No tweet can exist,
+        //      so the BullMQ retry is duplicate-safe by construction. The
+        //      error carries X's REAL reason (HTTP status / processing_info
+        //      error name), never a hardcoded guess.
+        //   4. deadline = sizeAwareUploadWindowMs(mediaBytes) (20s floor, +1s
+        //      per 25KB, 120s cap). 'in-flight'/'not-started' at the deadline
+        //      → DUMP + throw BEFORE submitting. Same duplicate-safety.
+        //
+        // Degradation: if the pipeline produced NO traffic at all (X changed
+        // its upload path/shape and MEDIA_UPLOAD_RE no longer matches), the
+        // gate would wait for the deadline on every publish. To avoid
+        // regressing every publish to +120s, a no-traffic pipeline falls back
+        // to v4 behaviour after ONE deadline wait: log the observability gap,
+        // proceed to submit, and let the existing 45s CreateTweet check catch
+        // a genuinely stuck upload. This is the honest trade-off — we cannot
+        // gate on data we do not have.
+        if (imageAttached) {
+          const uploadWindowMs = sizeAwareUploadWindowMs(mediaBytes);
+          const gateDeadline = Date.now() + uploadWindowMs;
+          this._logger.log(
+            `Upload completion gate: waiting up to ${(uploadWindowMs / 1000).toFixed(0)}s for X's server-side upload to finish (${mediaBytes} bytes, window scales with size)`,
+          );
+          let gateState = classifyMediaUpload(mediaUploadEvents);
+          while (gateState.state === 'in-flight' || gateState.state === 'not-started') {
+            if (Date.now() >= gateDeadline) break;
+            await page.waitForTimeout(500);
+            gateState = classifyMediaUpload(mediaUploadEvents);
+          }
+
+          if (gateState.state === 'failed') {
+            const reason = gateState.reason;
+            const summary = summarizeMediaPipeline(mediaUploadEvents);
+            this._logger.error(
+              `X media upload FAILED before submit — ${reason}. Pipeline: ${summary}`,
+            );
+            await this._dumpFailureDiagnostics(page, createTweetCaptureRef.current, false, mediaUploadEvents);
+            throw new PublishError(
+              'NETWORK',
+              `X rejected the media upload before the tweet was submitted — ${reason}. No tweet was posted (safe to retry). Pipeline evidence: ${summary}`,
+            );
+          }
+          if (gateState.state === 'done') {
+            imageAttached = true;
+            this._logger.log(
+              `Upload completion gate PASSED — X's server-side upload finished${gateState.mediaId ? ` (media_id ${gateState.mediaId})` : ''}; submitting`,
+            );
+          } else {
+            // in-flight / not-started at the deadline.
+            if (mediaUploadEvents.length === 0) {
+              // Observability gap: no upload traffic matched MEDIA_UPLOAD_RE.
+              // X may have changed its upload path/shape. Fall back to v4
+              // behaviour (proceed; the 45s CreateTweet check is the net) and
+              // log the gap loudly — this is a signal to update MEDIA_UPLOAD_RE.
+              this._logger.warn(
+                `Upload completion gate: NO media upload traffic observed within ${(uploadWindowMs / 1000).toFixed(0)}s — ` +
+                  `either X finished the upload before the preview rendered, or MEDIA_UPLOAD_RE no longer matches X's upload path. ` +
+                  `Proceeding to submit (falling back to the CreateTweet-based 45s check). If this warn repeats, update MEDIA_UPLOAD_RE in x-publish-helpers.ts.`,
+              );
+            } else {
+              const summary = summarizeMediaPipeline(mediaUploadEvents);
+              this._logger.error(
+                `X media upload did not complete within ${(uploadWindowMs / 1000).toFixed(0)}s — still ${gateState.state}. Pipeline: ${summary}`,
+              );
+              await this._dumpFailureDiagnostics(page, createTweetCaptureRef.current, false, mediaUploadEvents);
+              throw new PublishError(
+                'NETWORK',
+                `X's server-side media upload did not complete within ${(uploadWindowMs / 1000).toFixed(0)}s (${mediaBytes} bytes) — still ${gateState.state}. No tweet was posted (safe to retry). Pipeline evidence: ${summary}`,
+              );
+            }
+          }
+        } else if (mediaError) {
+          // The attach itself failed (fetch/local-read error) — already
+          // logged above. The publish continues text-only.
         }
       } else {
         this._logger.log(`No media URL provided — posting text-only tweet`);
       }
-
-      // --- Network capture: X's GraphQL response is the definitive signal. ---
-      // We track BOTH the outgoing request (proof the submit reached X) and
-      // the response (proof X accepted it). The request observation is the key
-      // fix: v1 waited only for the response, then ran a 3-second "silent
-      // rejection" heuristic that fired false-positives during X's legitimate
-      // 3-8s chunked-media finalization window (the request had not been sent
-      // yet). v2 treats "no CreateTweet request within 30s" as the ONLY
-      // submit-level failure trigger.
-      const createTweetCaptureRef: { current: { status: number; body: string | null } | null } = {
-        current: null,
-      };
-      let createTweetRequestObserved = false;
-      page.on('request', (req: any) => {
-        try {
-          if (CREATE_TWEET_RE.test(req.url())) {
-            if (!createTweetRequestObserved) {
-              createTweetRequestObserved = true;
-              this._logger.log('CreateTweet request observed — submit reached X');
-            }
-          }
-        } catch { /* ignore */ }
-      });
-      page.on('response', (resp: any) => {
-        try {
-          if (!CREATE_TWEET_RE.test(resp.url())) return;
-          const status = resp.status();
-          resp
-            .text()
-            .then((body: string) => {
-              createTweetCaptureRef.current = { status, body: (body || '').slice(0, 8000) };
-            })
-            .catch(() => {
-              createTweetCaptureRef.current = { status, body: null };
-            });
-        } catch { /* ignore */ }
-      });
 
       // --- Submit the tweet (multi-attempt: click → focus-editor → Ctrl+Enter). ---
       // X's Ctrl+Enter shortcut only fires the submit handler when the editor
@@ -455,7 +600,8 @@ export class XCookieAdapter implements PlatformAdapter {
       // Failure triggers:
       //   - CreateTweet response classified as rejected (200 + errors, or non-200)
       //   - Explicit duplicate toast ("Whoops! You already said that.")
-      //   - 30s elapsed with NO CreateTweet request observed (submit never reached X)
+      //   - No CreateTweet request within the size-aware window (media) /
+      //     30s (text-only) — submit never reached X's servers
       //   - 45s overall hard timeout
       let posted = false;
       let duplicateError = false;
@@ -548,22 +694,49 @@ export class XCookieAdapter implements PlatformAdapter {
           break;
         }
 
-        // Hard failure: the submit's React handler registered (the button
-        // showed the spinner) but the CreateTweet request never fired. For
-        // text-only tweets this means X stalled — fail at 30s. For media
-        // tweets X's chunked-upload finalization can legitimately take up to
-        // ~40s before the CreateTweet request is sent, so we give media
-        // tweets the full 45s window before declaring a stall.
-        const noRequestTimeoutMs = imageAttached ? 45_000 : 30_000;
+        // Hard failure: the submit's React handler registered but the
+        // CreateTweet request never fired. v5: the message now states what
+        // the media pipeline was ACTUALLY doing (observed events), never a
+        // hardcoded guess, and this path DUMPS diagnostics + screenshot —
+        // v4 skipped the dump entirely here, which is why the 12/08 incident
+        // showed no evidence. The window is size-aware (v4's fixed 45s was
+        // another value tuned by luck on small files).
+        const noRequestTimeoutMs = imageAttached
+          ? sizeAwareUploadWindowMs(mediaBytes)
+          : 30_000;
         if (
           !createTweetRequestObserved &&
           Date.now() - submitStartedAt > noRequestTimeoutMs
         ) {
+          // Evidence-based note: what the media pipeline was ACTUALLY doing
+          // when the submit stalled. `requests` exists on every state except
+          // 'not-started' — narrow via the state string, not the property
+          // (the repo typechecks with strictNullChecks:false where a
+          // truthiness check does not narrow the union).
+          const pipelineState = imageAttached
+            ? classifyMediaUpload(mediaUploadEvents)
+            : null;
+          const requestCount =
+            pipelineState && pipelineState.state !== 'not-started'
+              ? pipelineState.requests
+              : 0;
+          const pipelineNote = pipelineState
+            ? `X's media pipeline was ${pipelineState.state} when the submit stalled (requests=${requestCount}). ${summarizeMediaPipeline(mediaUploadEvents)}`
+            : 'no media attached (text-only tweet)';
+          this._logger.error(
+            `Submit stalled — no CreateTweet request within ${(noRequestTimeoutMs / 1000).toFixed(0)}s. ${pipelineNote}`,
+          );
+          await this._dumpFailureDiagnostics(
+            page,
+            createTweetCaptureRef.current,
+            toastSeen,
+            imageAttached ? mediaUploadEvents : undefined,
+          );
           throw new PublishError(
             'NETWORK',
             imageAttached
-              ? `X accepted the submit (Post button showed the spinner) but never sent the CreateTweet request within 45s — X's media pipeline stalled on this image. The image may be rejected by X — try a different image, or retry.`
-              : `X accepted the submit (Post button showed the spinner) but never sent the CreateTweet request within 30s — X stalled. Please retry; if it persists, reconnect your X account.`,
+              ? `X accepted the submit but never sent the CreateTweet request within ${(noRequestTimeoutMs / 1000).toFixed(0)}s. ${pipelineNote} No tweet was posted — retrying is safe (a retry appends an invisible dedupe suffix).`
+              : `X accepted the submit (the Post button showed the spinner) but never sent the CreateTweet request within 30s — X stalled. No tweet was posted — retrying is safe.`,
           );
         }
       }
@@ -623,7 +796,12 @@ export class XCookieAdapter implements PlatformAdapter {
       }
 
       // --- FAILURE: dump diagnostics + screenshot, then throw. ---
-      await this._dumpFailureDiagnostics(page, createTweetCaptureRef.current, toastSeen);
+      await this._dumpFailureDiagnostics(
+        page,
+        createTweetCaptureRef.current,
+        toastSeen,
+        imageAttached ? mediaUploadEvents : undefined,
+      );
       throw new PublishError(
         'NETWORK',
         toastSeen
@@ -990,11 +1168,17 @@ export class XCookieAdapter implements PlatformAdapter {
    * Dump full failure diagnostics to the log + a screenshot to /tmp, so the
    * user can see exactly why X rejected the tweet. Best-effort: every step is
    * wrapped so a Playwright failure here never masks the original error.
+   *
+   * v5: also prints the media upload pipeline evidence (per-event summary +
+   * classification) when media was involved — the real root cause of the
+   * 12/08/2026 incident was invisible because v4 dumped nothing on its most
+   * common failure path.
    */
   private async _dumpFailureDiagnostics(
     page: any,
     capture: { status: number; body: string | null } | null,
     toastSeen: boolean,
+    mediaUploadEvents?: MediaUploadEvent[],
   ): Promise<void> {
     try {
       let apiDetail = '';
@@ -1003,6 +1187,13 @@ export class XCookieAdapter implements PlatformAdapter {
         apiDetail =
           ` | X CreateTweet API HTTP ${capture.status}` +
           (cls.accepted ? ' (accepted — should not reach failure path)' : ` — ${cls.error || 'rejected'}`);
+      }
+      let pipelineDetail = '';
+      if (mediaUploadEvents) {
+        const state = classifyMediaUpload(mediaUploadEvents);
+        pipelineDetail =
+          ` | media pipeline ${state.state}${state.state === 'failed' ? ` (${state.reason})` : ''}: ` +
+          summarizeMediaPipeline(mediaUploadEvents);
       }
       const diag = await page
         .evaluate(() => {
@@ -1020,9 +1211,9 @@ export class XCookieAdapter implements PlatformAdapter {
         })
         .catch((): null => null);
       this._logger.warn(
-        `X publish failed after confirmation poll (toastSeen=${toastSeen}) — diagnostics: ${
+        `X publish failed${toastSeen ? ' (after toast)' : ''} — diagnostics: ${
           diag ? JSON.stringify(diag) : 'page unavailable'
-        }${apiDetail}`,
+        }${pipelineDetail}${apiDetail}`,
       );
       try {
         await page.screenshot({ path: `/tmp/x-publish-failure-${Date.now()}.png` });

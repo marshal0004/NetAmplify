@@ -63,7 +63,16 @@ export interface MockPrisma extends PrismaService {
   };
   post: {
     findUnique: (args: { where: { requestId: string } }) => Promise<unknown | null>;
-    findFirst: (args: { where: { id: string; userId: string }; include: unknown }) => Promise<unknown | null>;
+    // findFirst serves TWO repository calls:
+    //   findById           — where: { id, userId }
+    //   findByRequestId    — where: { requestId, userId }
+    // (PostRepository.findByRequestId migrated from findUnique to findFirst;
+    //  this harness only handled the id shape, so idempotency lookups always
+    //  missed and a second Post was created — the two failing idempotency
+    //  tests. Fix: resolve by id OR requestId.)
+    findFirst: (
+      args: { where: { id?: string; requestId?: string; userId: string }; include: unknown },
+    ) => Promise<unknown | null>;
     findMany: (args: { where: unknown; include: unknown; orderBy: unknown; skip: number; take: number }) => Promise<unknown[]>;
     count: (args: { where: unknown }) => Promise<number>;
     create: (args: unknown) => Promise<unknown>;
@@ -237,7 +246,15 @@ export function createMockPrisma(): MockPrisma {
         return null;
       },
       async findFirst({ where, include: _include }) {
-        const p = posts.get(where.id);
+        // where: { id, userId } (findById) OR { requestId, userId }
+        // (findByRequestId). Posts store has no index — resolve by id, then
+        // fall back to a requestId scan.
+        let p = where.id ? posts.get(where.id) : undefined;
+        if (!p && where.requestId) {
+          for (const candidate of Array.from(posts.values())) {
+            if (candidate.requestId === where.requestId) { p = candidate; break; }
+          }
+        }
         if (!p || p.userId !== where.userId) return null;
         // include targets
         const targets = Array.from(postTargets.values()).filter((t) => t.postId === p.id);

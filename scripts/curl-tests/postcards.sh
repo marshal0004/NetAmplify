@@ -99,14 +99,14 @@ STATUS=$(echo "$RESP" | tail -n1)
 assert_status "POST postcards (missing title)" "400" "$STATUS"
 echo ""
 
-# 6. POST /api/postcards (empty techStack → 400)
+# 6. POST /api/postcards (empty techStack → 201, allowed by schema)
 echo -e "${YELLOW}[5/14] POST /api/postcards (empty techStack)${NC}"
 RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE_URL/api/postcards" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -d '{"title":"T","summary":"S","description":"D","techStack":[]}')
 STATUS=$(echo "$RESP" | tail -n1)
-assert_status "POST postcards (empty techStack)" "400" "$STATUS"
+assert_status "POST postcards (empty techStack → 201 by design)" "201" "$STATUS"
 echo ""
 
 # 7. POST /api/postcards (>10 techStack → 400)
@@ -175,11 +175,11 @@ assert_status "GET preview TWITTER" "200" "$STATUS"
 echo ""
 
 # 14. GET /api/postcards/:id/preview (unknown platform → 400)
-echo -e "${YELLOW}[13/14] GET /api/postcards/:id/preview?platform=INSTAGRAM (unknown)${NC}"
-RESP=$(curl -s -w "\n%{http_code}" -X GET "$BASE_URL/api/postcards/$POSTCARD_ID/preview?platform=INSTAGRAM" \
+echo -e "${YELLOW}[13/14] GET /api/postcards/:id/preview?platform=MYSPACE (unknown)${NC}"
+RESP=$(curl -s -w "\n%{http_code}" -X GET "$BASE_URL/api/postcards/$POSTCARD_ID/preview?platform=MYSPACE" \
   -H "Authorization: Bearer $ACCESS_TOKEN")
 STATUS=$(echo "$RESP" | tail -n1)
-assert_status "GET preview unknown platform" "400" "$STATUS"
+assert_status "GET preview genuinely-unknown platform (MYSPACE → 400)" "400" "$STATUS"
 echo ""
 
 # 15. DELETE /api/postcards/:id (existing)

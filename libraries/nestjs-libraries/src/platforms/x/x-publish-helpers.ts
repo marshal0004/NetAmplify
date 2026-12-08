@@ -339,7 +339,211 @@ export function classifySubmitState(diag: ComposeDiagnostics): SubmitState {
   return 'pending';
 }
 
+// ---------------------------------------------------------------------------
+// v5 — X media upload pipeline: observability + completion gating.
+//
+// Production incident (12/08/2026, 6 consecutive failures): a 152KB image
+// passed the preview-render gate in ~2s (the preview renders from the LOCAL
+// file — it says nothing about X's servers), the adapter submitted, X's
+// compose accepted the click, but the CreateTweet GraphQL request was never
+// sent. X's compose defers CreateTweet until its background media upload
+// (INIT/APPEND/FINALIZE against upload.x.com) completes. For every image that
+// ever succeeded (27–60KB) the upload finished inside the adapter's fixed
+// 2s settle beat; at 152KB it did not, and NOTHING in the logs could say
+// which stage stalled — the upload traffic was invisible (only CreateTweet
+// was captured) and the failure path threw before dumping diagnostics.
+//
+// The v5 helpers below make the pipeline a first-class, testable concept:
+//   MEDIA_UPLOAD_RE              — which requests belong to the media pipeline.
+//   MediaUploadEvent             — one observed request/response on it.
+//   classifyMediaUpload          — pure classification of the event history.
+//   sizeAwareUploadWindowMs      — how long to wait for completion, scaled to
+//                                  the byte size (the 2s constant was tuned by
+//                                  luck on small files).
+//   summarizeMediaPipeline       — one-line-per-event summary for error logs,
+//                                  so failures print the REAL root cause.
+// ---------------------------------------------------------------------------
+
+/**
+ * Pattern matching X's media upload traffic. X's web client uploads media to
+ * its dedicated upload hosts (upload.x.com, historically upload.twitter.com)
+ * and /i/media/upload-style paths. Kept deliberately broad: the exact path
+ * has changed across X deploys, but the host + "media upload" path shape has
+ // been stable for years. CreateTweet/CreatePost do NOT match this pattern.
+ */
+export const MEDIA_UPLOAD_RE =
+  /(^https?:\/\/(?:upload\.x\.com|upload\.twitter\.com)\b)|\/i\/media\/upload|\/media\/upload/i;
+
+/** One observed network event on X's media upload pipeline. */
+export interface MediaUploadEvent {
+  /** Milliseconds since pipeline capture started (t0 = page creation). */
+  ts: number;
+  kind: 'request' | 'response';
+  method?: string;
+  url: string;
+  /** HTTP status — responses only. */
+  status?: number;
+  /** First ~500 chars of the response body (upload.json responses are small). */
+  body?: string;
+}
+
+/** Pure classification of the observed media pipeline. */
+export type MediaUploadState =
+  | { state: 'not-started' }
+  | { state: 'in-flight'; requests: number }
+  | { state: 'failed'; reason: string; requests: number; responses: number }
+  | { state: 'done'; mediaId?: string; requests: number };
+
+/**
+ * Classify the observed media pipeline events.
+ *
+ * Precedence (most favorable first — X's client retries failed chunks
+ * internally, so an early 4xx followed by a successful re-upload is still a
+ * completed pipeline):
+ *   1. any completing response (media_id_string + succeeded / no
+ *      processing_info) → done
+ *   2. any 4xx/5xx response → failed (HTTP status named in the reason)
+ *   3. any response with processing_info.state=failed → failed (X's
+ *      server-side media rejection — never surfaces in the DOM)
+ *   4. any request without a completing response → in-flight
+ *   5. nothing observed → not-started
+ */
+export function classifyMediaUpload(events: MediaUploadEvent[]): MediaUploadState {
+  if (!Array.isArray(events) || events.length === 0) {
+    return { state: 'not-started' };
+  }
+  const requests = events.filter((e) => e && e.kind === 'request');
+  const responses = events.filter((e) => e && e.kind === 'response');
+
+  for (const r of responses) {
+    const doneMediaId = uploadResponseCompleted(r);
+    if (doneMediaId !== null) {
+      return { state: 'done', mediaId: doneMediaId || undefined, requests: requests.length };
+    }
+  }
+  for (const r of responses) {
+    if (typeof r.status === 'number' && r.status >= 400) {
+      return {
+        state: 'failed',
+        reason: `HTTP ${r.status} on ${r.method || 'GET'} ${stripUrlQuery(r.url)}`,
+        requests: requests.length,
+        responses: responses.length,
+      };
+    }
+  }
+  for (const r of responses) {
+    const processingFailure = uploadProcessingFailed(r);
+    if (processingFailure) {
+      return {
+        state: 'failed',
+        reason: processingFailure,
+        requests: requests.length,
+        responses: responses.length,
+      };
+    }
+  }
+  if (requests.length > 0) {
+    return { state: 'in-flight', requests: requests.length };
+  }
+  return { state: 'not-started' };
+}
+
+/**
+ * How long to wait for X's media upload to complete after the preview has
+ * rendered, as a function of the byte size.
+ *
+ * The v4 code used a fixed 2s settle beat — tuned (by luck) on 27–60KB files.
+ * A 152KB upload on a slow connection needs far longer. Policy: a 20s floor
+ * (covers handshaking + INIT even on tiny files), plus 1s per 25KB of media
+ * (a conservative floor for X's chunked upload throughput), capped at 120s
+ * so a pathological upload cannot hold a BullMQ job forever.
+ */
+export const UPLOAD_WINDOW_MIN_MS = 20_000;
+export const UPLOAD_WINDOW_MAX_MS = 120_000;
+export const UPLOAD_WINDOW_BYTES_PER_SEC = 25_000;
+
+export function sizeAwareUploadWindowMs(bytes: number): number {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return UPLOAD_WINDOW_MIN_MS;
+  }
+  // Upload-seconds BEYOND the first one — the 20s floor already absorbs the
+  // first ~25KB (handshaking + INIT + the first chunk). This keeps the
+  // function monotonic without making every tiny file pay +1s.
+  const extraSeconds = Math.max(0, Math.ceil(bytes / UPLOAD_WINDOW_BYTES_PER_SEC) - 1);
+  const windowMs = UPLOAD_WINDOW_MIN_MS + extraSeconds * 1000;
+  return Math.min(UPLOAD_WINDOW_MAX_MS, Math.max(UPLOAD_WINDOW_MIN_MS, windowMs));
+}
+
+/**
+ * One-line-per-event summary of the pipeline for error logs — the "real root
+ * cause" the user sees when a publish fails. Bounded to `maxEvents` lines so a
+ * pathological session cannot flood the log.
+ */
+export function summarizeMediaPipeline(events: MediaUploadEvent[], maxEvents = 8): string {
+  if (!Array.isArray(events) || events.length === 0) {
+    return 'no media upload traffic observed (0 events)';
+  }
+  const lines = events.slice(0, maxEvents).map((e) => {
+    const at = `[+${typeof e.ts === 'number' ? e.ts : 0}ms]`;
+    const who = `${e.method || 'GET'} ${stripUrlQuery(e.url)}`;
+    if (e.kind === 'request') return `${at} → ${who}`;
+    const bodyNote = e.body ? compressBody(e.body) : '(no body)';
+    return `${at} ← ${who} ${e.status ?? '?'} ${bodyNote}`;
+  });
+  const extra = events.length > maxEvents ? ` (+${events.length - maxEvents} more)` : '';
+  return `${events.length} events: ${lines.join(' | ')}${extra}`;
+}
+
 // --- internal helpers (not exported) ---
+
+function stripUrlQuery(url: string): string {
+  try {
+    return url.split(/[?#]/)[0];
+  } catch {
+    return String(url);
+  }
+}
+
+function uploadResponseCompleted(r: MediaUploadEvent): string | null {
+  if (r.kind !== 'response' || !r.body) return null;
+  // Response must be JSON with a media id and either "succeeded" or no
+  // processing_info (raw upload.json, no server-side processing).
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(r.body);
+  } catch {
+    return null;
+  }
+  const mediaId = (parsed as any)?.media_id_string ?? (parsed as any)?.media_id ?? null;
+  if (!mediaId) return null;
+  const processingInfo = (parsed as any)?.processing_info;
+  if (processingInfo && processingInfo.state === 'failed') return null;
+  if (processingInfo && processingInfo.state !== 'succeeded') return null;
+  // A completing response — return the media id (may be an empty string for
+  // no-id shapes, which still counts as completion).
+  return String(mediaId);
+}
+
+function uploadProcessingFailed(r: MediaUploadEvent): string | null {
+  if (r.kind !== 'response' || !r.body) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(r.body);
+  } catch {
+    return null;
+  }
+  const processingInfo = (parsed as any)?.processing_info;
+  if (processingInfo && processingInfo.state === 'failed') {
+    const errName = processingInfo.error?.name || 'processing failed';
+    return `X media processing_info.state=failed (${errName}) on ${stripUrlQuery(r.url)}`;
+  }
+  return null;
+}
+
+function compressBody(body: string): string {
+  const compact = String(body).replace(/\s+/g, ' ').trim();
+  return compact.length > 200 ? compact.slice(0, 197) + '...' : compact || '(empty)';
+}
 
 interface GraphQLErrorLike {
   message?: string;

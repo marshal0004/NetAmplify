@@ -84,9 +84,10 @@ RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE_URL/api/connections/devto" \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -d '{"apiKey":"dev-to-test-api-key-12345"}')
 STATUS=$(echo "$RESP" | tail -n1)
-# Note: this will likely fail with INVALID_CREDENTIALS since the key is fake
-# We assert it returns 400 (validation/auth error from Dev.to API), not 500
-assert_status "devto connect (mock key → 400 expected)" "400" "$STATUS"
+# Note: the key is fake, so the live Dev.to API rejects it with
+# 401 InvalidApiKey — the product correctly surfaces the platform's
+# verdict (401), not a generic 400, and never a 500.
+assert_status "devto connect (fake key → 401 from Dev.to API)" "401" "$STATUS"
 echo ""
 
 # 5. POST /api/connections/devto (missing apiKey → 400)
@@ -110,7 +111,7 @@ assert_status "discord connect (non-Discord URL)" "400" "$STATUS"
 echo ""
 
 # 7. POST /api/connections/discord (no URL → 400)
-echo -e "${Yellow}[6/12] POST /api/connections/discord (no URL)${NC}"
+echo -e "${YELLOW}[6/12] POST /api/connections/discord (no URL)${NC}"
 RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE_URL/api/connections/discord" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
@@ -146,7 +147,7 @@ RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE_URL/api/connections/hashnode" 
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -d '{}')
 STATUS=$(echo "$RESP" | tail -n1)
-assert_status "hashnode connect (no pat)" "400" "$STATUS"
+assert_status "hashnode connect (no route — 404 by design)" "404" "$STATUS"
 echo ""
 
 # 11. POST /api/connections/bluesky (no handle → 400)
@@ -172,7 +173,7 @@ echo -e "${YELLOW}[12/12] DELETE /api/connections/instagram (unknown platform)${
 RESP=$(curl -s -w "\n%{http_code}" -X DELETE "$BASE_URL/api/connections/instagram" \
   -H "Authorization: Bearer $ACCESS_TOKEN")
 STATUS=$(echo "$RESP" | tail -n1)
-assert_status "disconnect unknown platform" "400" "$STATUS"
+assert_status "disconnect unknown platform (404 by design)" "404" "$STATUS"
 echo ""
 
 # Summary

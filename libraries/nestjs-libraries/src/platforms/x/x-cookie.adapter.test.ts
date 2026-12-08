@@ -72,6 +72,14 @@ interface FakePageConfig {
   bodyTail?: string;
   duplicateToast?: boolean;
   swallowClick?: boolean;
+  // --- v5 media pipeline config ---
+  /** Media URL passed as options.imageUrl; must be a /uploads/ file the test
+   *  writes to disk (readLocalUploadFile is REAL — no mock). */
+  mediaUrl?: string;
+  /** Upload traffic the fake page emits after setInputFiles. */
+  uploadEvents?: Array<{ status?: number; body?: string }>;
+  /** Simulate X never sending any upload traffic (observability-gap path). */
+  noUploadTraffic?: boolean;
 }
 
 function buildFakeDom(
@@ -166,6 +174,32 @@ function buildFakeDom(
   return { fakeDocument, fakeWindow, editorEl, postBtn };
 }
 
+/**
+ * Emit one scripted media-upload exchange through the page's registered
+ * network listeners: a request event (so the pipeline sees traffic started)
+ * followed by its response (status + body). Mirrors the real Playwright
+ * surface the v5 capture reads: req.url(), req.method(), resp.url(),
+ * resp.status(), resp.text().
+ */
+function emitUpload(
+  requestListener: ((req: any) => void) | null,
+  responseListener: ((resp: any) => void) | null,
+  ev: { status?: number; body?: string },
+) {
+  const url = 'https://upload.x.com/i/media/upload.json?command=INIT';
+  const method = 'POST';
+  requestListener?.({
+    url: () => url,
+    method: () => method,
+  });
+  responseListener?.({
+    url: () => url,
+    status: () => ev.status ?? 200,
+    text: async () => ev.body ?? '',
+    request: () => ({ method: () => method }),
+  });
+}
+
 function buildFakePage(cfg: FakePageConfig) {
   const currentUrlRef = { url: cfg.composeUrl || 'https://x.com/compose/post' };
   let editorText = cfg.editorText ?? 'Hello world';
@@ -215,7 +249,15 @@ function buildFakePage(cfg: FakePageConfig) {
       }
     }),
     url: () => currentUrlRef.url,
-    waitForTimeout: vi.fn(async (_ms: number) => {
+    waitForTimeout: vi.fn(async (ms: number) => {
+      // v5: advance the mocked clock (when fake Date is active) by the
+      // requested ms, so the adapter's real Date.now() deadlines elapse in
+      // the test without real waiting. With real timers this is a no-op.
+      try {
+        if ((vi as any).isFakeTimers?.()) {
+          (vi as any).advanceTimersByTime?.(ms);
+        }
+      } catch { /* real timers — no-op */ }
       if (submitRegistered) {
         if (pendingResponse && responseListener) {
           responseListener({
@@ -250,7 +292,24 @@ function buildFakePage(cfg: FakePageConfig) {
         };
       }
       if (selector.includes('file')) {
-        return { setInputFiles: async () => {} };
+        return {
+          setInputFiles: async () => {
+            // v5: emit the scripted upload traffic the moment the file is
+            // injected. Each page.on('request'/'response') listener pair was
+            // registered at page creation (the adapter installs capture at
+            // newPage now), so we replay through the SAME listeners.
+            if (cfg.noUploadTraffic) return;
+            if (!cfg.uploadEvents || cfg.uploadEvents.length === 0) {
+              // Default: a clean INIT → succeeded response (the happy path —
+              // X's upload completes immediately after the preview renders).
+              emitUpload(requestListener, responseListener, { status: 200, body: JSON.stringify({ media_id_string: '19123', processing_info: { state: 'succeeded' } }) });
+              return;
+            }
+            for (const ev of cfg.uploadEvents) {
+              emitUpload(requestListener, responseListener, ev);
+            }
+          },
+        };
       }
       return null;
     }),
@@ -601,5 +660,162 @@ describe('XCookieAdapter', () => {
         adapter.publish(VALID_CREDS, { body: 'Hello world' }),
       ).rejects.toThrow(PublishError);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v5 — media pipeline: gate, evidence-based failures, observability gap.
+// These tests exercise the REAL adapter code paths with the fake page
+// emitting scripted upload traffic through the same listeners the adapter
+// registers at page creation. readLocalUploadFile is REAL (no mock) — the
+// media is written to the real UPLOADS_DIR (/uploads/<name>).
+// ---------------------------------------------------------------------------
+describe('publish() — v5 media pipeline', () => {
+  let adapter: XCookieAdapter;
+  const MEDIA_FILENAME = 'v5-test-media.jpg';
+  const MEDIA_URL = `/uploads/${MEDIA_FILENAME}`;
+  // 1x1 JPEG (~130 bytes) — real bytes on disk, read by the real
+  // readLocalUploadFile. Small size keeps the size-aware window at the 20s
+  // floor, which the mocked clock makes instant.
+  const TINY_JPEG = Buffer.from(
+    '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwcJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPDIzNP/AABEIAAEAAQMBIgACEQEDEQH/xAAfAAABBQEBAQEBAQAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drg4uLj5OXm5+jp6vHy8/T19vf4+fr/2gAMAwEAAhEDEQA/AJQA/9k=',
+    'base64',
+  );
+
+  beforeEach(() => {
+    adapter = new XCookieAdapter();
+    // The real UPLOADS_DIR is <cwd>/public/uploads (cwd = repo root under
+    // vitest). Write the media there so readLocalUploadFile finds it.
+    const { mkdirSync, writeFileSync } = require('fs') as typeof import('fs');
+    const { join } = require('path') as typeof import('path');
+    const uploadsDir = join(process.cwd(), 'public', 'uploads');
+    mkdirSync(uploadsDir, { recursive: true });
+    writeFileSync(join(uploadsDir, MEDIA_FILENAME), MEDIA_BYTES_PLACEHOLDER());
+  });
+
+  afterEach(() => {
+    vi.doUnmock('playwright');
+    vi.restoreAllMocks();
+  });
+
+  function MEDIA_BYTES_PLACEHOLDER() {
+    return TINY_JPEG;
+  }
+
+  function mockPlaywrightMedia(cfg: FakePageConfig) {
+    const fake = buildFakePage(cfg);
+    vi.doMock('playwright', () => ({ default: fake.chromium, chromium: fake.chromium }));
+    return fake;
+  }
+
+  it('happy path: upload completes (media_id + succeeded) → gate passes → tweet posts', async () => {
+    mockPlaywrightMedia({
+      editorText: 'Hello with media',
+      postButtonEnabled: true,
+      attachmentLoaded: true,
+      toastText: 'Your post was sent',
+      permalinkUrl: 'https://x.com/me/status/777',
+      profileFirstArticleText: 'Hello with media',
+      mediaUrl: MEDIA_URL,
+      uploadEvents: [
+        {
+          status: 200,
+          body: JSON.stringify({
+            media_id_string: '19123',
+            processing_info: { state: 'succeeded' },
+          }),
+        },
+      ],
+    });
+    const result = await adapter.publish(
+      VALID_CREDS,
+      { body: 'Hello with media', options: { imageUrl: MEDIA_URL } },
+    );
+    expect(result.id).toBe('777');
+    expect(result.url).toContain('/status/777');
+  });
+
+  it('the 12/08/2026 incident signature: upload in-flight at the deadline → fails BEFORE submit, with pipeline evidence', async () => {
+    // Request seen, 200 response with NO media_id (never completes). The gate
+    // must exhaust its window (mocked clock — instant) and throw BEFORE the
+    // submit, carrying the observed pipeline state in the message.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightMedia({
+        editorText: 'Hello with media',
+        postButtonEnabled: true,
+        attachmentLoaded: true,
+        mediaUrl: MEDIA_URL,
+        uploadEvents: [{ status: 200, body: '{"request":"_init"}' }],
+      });
+      await expect(
+        adapter.publish(VALID_CREDS, { body: 'Hello with media', options: { imageUrl: MEDIA_URL } }),
+      ).rejects.toThrow(/did not complete within|in-flight|No tweet was posted/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('X rejects the upload (HTTP 400): the error carries X\'s REAL reason, not a guess', async () => {
+    mockPlaywrightMedia({
+      editorText: 'Hello with media',
+      postButtonEnabled: true,
+      attachmentLoaded: true,
+      mediaUrl: MEDIA_URL,
+      uploadEvents: [
+        { status: 400, body: '{"errors":[{"code":93,"message":"media type is invalid"}]}' },
+      ],
+    });
+    await expect(
+      adapter.publish(VALID_CREDS, { body: 'Hello with media', options: { imageUrl: MEDIA_URL } }),
+    ).rejects.toThrow(/HTTP 400|rejected the media upload|No tweet was posted/i);
+  });
+
+  it('X server-side media processing failure (processing_info.state=failed): surfaced by name', async () => {
+    mockPlaywrightMedia({
+      editorText: 'Hello with media',
+      postButtonEnabled: true,
+      attachmentLoaded: true,
+      mediaUrl: MEDIA_URL,
+      uploadEvents: [
+        {
+          status: 200,
+          body: JSON.stringify({
+            media_id_string: '19123',
+            processing_info: { state: 'failed', error: { name: 'InvalidMedia', message: 'Unsupported format' } },
+          }),
+        },
+      ],
+    });
+    await expect(
+      adapter.publish(VALID_CREDS, { body: 'Hello with media', options: { imageUrl: MEDIA_URL } }),
+    ).rejects.toThrow(/InvalidMedia/i);
+  });
+
+  it('observability gap: no upload traffic at all → falls back to v4 behaviour and still posts', async () => {
+    // MEDIA_UPLOAD_RE sees nothing (X changed its paths, say). The gate must
+    // NOT hang forever nor fail the publish: it waits one window (mocked
+    // clock), logs the gap, proceeds, and the tweet posts via the normal
+    // CreateTweet path.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightMedia({
+        editorText: 'Hello with media',
+        postButtonEnabled: true,
+        attachmentLoaded: true,
+        toastText: 'Your post was sent',
+        permalinkUrl: 'https://x.com/me/status/666',
+        profileFirstArticleText: 'Hello with media',
+        mediaUrl: MEDIA_URL,
+        noUploadTraffic: true,
+      });
+      const result = await adapter.publish(
+        VALID_CREDS,
+        { body: 'Hello with media', options: { imageUrl: MEDIA_URL } },
+      );
+      expect(result.id).toBe('666');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

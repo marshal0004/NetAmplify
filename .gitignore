@@ -66,3 +66,5 @@ apps/frontend/public/g.js
 .env
 apps/backend/public/uploads/
 apps/backend/dist/
+uploads/
+public/

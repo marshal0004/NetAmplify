@@ -63,7 +63,7 @@ fi
 echo ""
 
 # 2. Create a PostCard to publish
-echo -e "${Yellow}[setup] create PostCard${NC}"
+echo -e "${YELLOW}[setup] create PostCard${NC}"
 RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE_URL/api/postcards" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $ACCESS_TOKEN" \

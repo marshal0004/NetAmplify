@@ -14,6 +14,13 @@ import {
   MAX_TWEET_LENGTH,
   DEDUPE_SUFFIX,
   CREATE_TWEET_RE,
+  MEDIA_UPLOAD_RE,
+  classifyMediaUpload,
+  sizeAwareUploadWindowMs,
+  summarizeMediaPipeline,
+  UPLOAD_WINDOW_MIN_MS,
+  UPLOAD_WINDOW_MAX_MS,
+  type MediaUploadEvent,
 } from './x-publish-helpers';
 
 describe('buildTweetText', () => {
@@ -276,5 +283,222 @@ describe('CREATE_TWEET_RE', () => {
 
   it('does not match a similarly-named endpoint like CreateTweetDraft (edge)', () => {
     expect(CREATE_TWEET_RE.test('https://api.x.com/graphql/abc/CreateTweetDraft')).toBe(false);
+  });
+});
+
+// --- v5: media upload pipeline observability + gating ---
+
+describe('MEDIA_UPLOAD_RE', () => {
+  it('matches upload.x.com host URLs (X current, happy)', () => {
+    expect(MEDIA_UPLOAD_RE.test('https://upload.x.com/i/media/upload.json?command=INIT')).toBe(true);
+  });
+
+  it('matches upload.twitter.com host URLs (legacy host, happy)', () => {
+    expect(MEDIA_UPLOAD_RE.test('https://upload.twitter.com/i/media/upload.json')).toBe(true);
+  });
+
+  it('matches /media/upload style paths on other hosts (edge)', () => {
+    expect(MEDIA_UPLOAD_RE.test('https://abs.x.com/media/upload/complete')).toBe(true);
+  });
+
+  it('does not match the CreateTweet GraphQL endpoint (edge — must not double-count)', () => {
+    expect(MEDIA_UPLOAD_RE.test('https://x.com/graphql/abc/CreateTweet')).toBe(false);
+  });
+
+  it('does not match unrelated traffic like HomeTimeline (edge)', () => {
+    expect(MEDIA_UPLOAD_RE.test('https://x.com/graphql/abc/HomeTimeline')).toBe(false);
+  });
+
+  it('does not match media *viewing* paths (pbs.twimg.com image CDN, edge)', () => {
+    expect(MEDIA_UPLOAD_RE.test('https://pbs.twimg.com/media/abc?format=jpg')).toBe(false);
+  });
+});
+
+describe('classifyMediaUpload', () => {
+  const t = (ts: number): MediaUploadEvent[] => ([
+    { ts, kind: 'request', method: 'POST', url: 'https://upload.x.com/i/media/upload.json?command=INIT' },
+  ]);
+
+  it('returns not-started on an empty event list (happy: no media traffic)', () => {
+    expect(classifyMediaUpload([])).toEqual({ state: 'not-started' });
+  });
+
+  it('returns not-started on null/undefined input (error path)', () => {
+    expect(classifyMediaUpload(null as unknown as MediaUploadEvent[])).toEqual({ state: 'not-started' });
+  });
+
+  it('classifies a request-only history as in-flight (the 12/08 stall signature)', () => {
+    const state = classifyMediaUpload(t(100));
+    expect(state.state).toBe('in-flight');
+    if (state.state === 'in-flight') expect(state.requests).toBe(1);
+  });
+
+  it('classifies a completed upload response (media_id + succeeded) as done (happy)', () => {
+    const events: MediaUploadEvent[] = [
+      { ts: 100, kind: 'request', method: 'POST', url: 'https://upload.x.com/i/media/upload.json?command=INIT' },
+      {
+        ts: 400,
+        kind: 'response',
+        method: 'POST',
+        url: 'https://upload.x.com/i/media/upload.json?command=INIT',
+        status: 200,
+        body: JSON.stringify({
+          media_id_string: '1912345678901234567',
+          processing_info: { state: 'succeeded', check_after_secs: null },
+        }),
+      },
+    ];
+    const state = classifyMediaUpload(events);
+    expect(state).toEqual({ state: 'done', mediaId: '1912345678901234567', requests: 1 });
+  });
+
+  it('classifies a 4xx response as failed with the HTTP status in the reason (X rejected the upload)', () => {
+    const events: MediaUploadEvent[] = [
+      { ts: 100, kind: 'request', method: 'POST', url: 'https://upload.x.com/i/media/upload.json?command=INIT' },
+      {
+        ts: 300,
+        kind: 'response',
+        method: 'POST',
+        url: 'https://upload.x.com/i/media/upload.json?command=INIT',
+        status: 400,
+        body: '{"errors":[{"code":93,"message":"media type is invalid"}]}',
+      },
+    ];
+    const state = classifyMediaUpload(events);
+    expect(state.state).toBe('failed');
+    if (state.state === 'failed') {
+      expect(state.reason).toContain('HTTP 400');
+      expect(state.reason).toContain('upload.json');
+    }
+  });
+
+  it('classifies processing_info.state=failed as failed — X server-side media rejection (the real "image rejected" case)', () => {
+    const events: MediaUploadEvent[] = [
+      { ts: 100, kind: 'request', method: 'POST', url: 'https://upload.x.com/i/media/upload.json?command=INIT' },
+      {
+        ts: 400,
+        kind: 'response',
+        method: 'POST',
+        url: 'https://upload.x.com/i/media/upload.json?command=INIT',
+        status: 200,
+        body: JSON.stringify({
+          media_id_string: '1912345678901234567',
+          processing_info: { state: 'failed', error: { name: 'InvalidMedia', message: 'Unsupported format' } },
+        }),
+      },
+    ];
+    const state = classifyMediaUpload(events);
+    expect(state.state).toBe('failed');
+    if (state.state === 'failed') {
+      expect(state.reason).toContain('InvalidMedia');
+    }
+  });
+
+  it('done beats failed when both appear — X retries internally, a later completing response wins (edge)', () => {
+    const events: MediaUploadEvent[] = [
+      { ts: 100, kind: 'request', method: 'POST', url: 'https://upload.x.com/i/media/upload.json?command=INIT' },
+      {
+        ts: 300,
+        kind: 'response',
+        method: 'POST',
+        url: 'https://upload.x.com/i/media/upload.json?command=INIT',
+        status: 400,
+        body: '{"request":"failed to process"}',
+      },
+      { ts: 500, kind: 'request', method: 'POST', url: 'https://upload.x.com/i/media/upload.json?command=INIT' },
+      {
+        ts: 700,
+        kind: 'response',
+        method: 'POST',
+        url: 'https://upload.x.com/i/media/upload.json?command=INIT',
+        status: 200,
+        body: JSON.stringify({ media_id_string: '999', processing_info: { state: 'succeeded' } }),
+      },
+    ];
+    expect(classifyMediaUpload(events).state).toBe('done');
+  });
+
+  it('a 200 response with no media_id does NOT count as done (edge: non-upload JSON on the pipeline host)', () => {
+    const events: MediaUploadEvent[] = [
+      { ts: 100, kind: 'request', method: 'GET', url: 'https://upload.x.com/health' },
+      { ts: 200, kind: 'response', method: 'GET', url: 'https://upload.x.com/health', status: 200, body: '{"ok":true}' },
+    ];
+    expect(classifyMediaUpload(events).state).toBe('in-flight');
+  });
+});
+
+describe('sizeAwareUploadWindowMs', () => {
+  it('returns the 20s floor for 0 / invalid bytes (edge)', () => {
+    expect(sizeAwareUploadWindowMs(0)).toBe(UPLOAD_WINDOW_MIN_MS);
+    expect(sizeAwareUploadWindowMs(-1)).toBe(UPLOAD_WINDOW_MIN_MS);
+    expect(sizeAwareUploadWindowMs(NaN)).toBe(UPLOAD_WINDOW_MIN_MS);
+  });
+
+  it('returns the 20s floor for files up to 25KB (happy: tiny media class)', () => {
+    expect(sizeAwareUploadWindowMs(25_000)).toBe(UPLOAD_WINDOW_MIN_MS);
+  });
+
+  it('27KB (the smallest successful production class) gets 21s — the floor absorbs the first upload-second', () => {
+    // ceil(27000/25000)=2, minus the first (absorbed by the floor) → 20s + 1s.
+    expect(sizeAwareUploadWindowMs(27_000)).toBe(21_000);
+  });
+
+  it('scales with size — the 152KB incident file gets a longer window (the production case)', () => {
+    const w = sizeAwareUploadWindowMs(152_224);
+    expect(w).toBeGreaterThan(UPLOAD_WINDOW_MIN_MS);
+    // ceil(152224/25000)=7, minus the first (absorbed by the floor) → 20s + 6s = 26s.
+    expect(w).toBe(26_000);
+  });
+
+  it('is capped at 120s for pathological sizes (edge: non-functional bound)', () => {
+    expect(sizeAwareUploadWindowMs(500 * 1024 * 1024)).toBe(UPLOAD_WINDOW_MAX_MS);
+  });
+
+  it('is monotonic in size (property: bigger media never gets a shorter window)', () => {
+    let prev = 0;
+    for (let bytes = 0; bytes <= 300_000; bytes += 10_000) {
+      const w = sizeAwareUploadWindowMs(bytes);
+      expect(w).toBeGreaterThanOrEqual(prev);
+      prev = w;
+    }
+  });
+});
+
+describe('summarizeMediaPipeline', () => {
+  it('reports the no-traffic case explicitly (edge: observability gap)', () => {
+    expect(summarizeMediaPipeline([])).toContain('no media upload traffic observed');
+  });
+
+  it('formats request and response events with method, status and timing (happy)', () => {
+    const events: MediaUploadEvent[] = [
+      { ts: 120, kind: 'request', method: 'POST', url: 'https://upload.x.com/i/media/upload.json?command=INIT&x=1' },
+      {
+        ts: 300,
+        kind: 'response',
+        method: 'POST',
+        url: 'https://upload.x.com/i/media/upload.json?command=INIT&x=1',
+        status: 200,
+        body: '{"media_id_string":"999","processing_info":{"state":"succeeded"}}',
+      },
+    ];
+    const s = summarizeMediaPipeline(events);
+    expect(s).toContain('2 events');
+    expect(s).toContain('[+120ms] → POST https://upload.x.com/i/media/upload.json');
+    expect(s).toContain('[+300ms] ← POST https://upload.x.com/i/media/upload.json 200');
+    expect(s).not.toContain('?command=INIT&x=1'); // query strings stripped
+  });
+
+  it('bounds the output to maxEvents lines (edge: log flood prevention)', () => {
+    const events: MediaUploadEvent[] = Array.from({ length: 30 }, (_, i) => ({
+      ts: i * 10,
+      kind: 'request' as const,
+      method: 'POST',
+      url: `https://upload.x.com/i/media/upload.json?command=APPEND&i=${i}`,
+    }));
+    const s = summarizeMediaPipeline(events, 8);
+    expect(s).toContain('30 events');
+    expect(s).toContain('+22 more');
+    // The 9th event must not appear.
+    expect(s).not.toContain('?command=APPEND&i=8');
   });
 });
