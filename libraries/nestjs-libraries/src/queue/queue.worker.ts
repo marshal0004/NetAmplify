@@ -289,12 +289,24 @@ export class PublishWorker implements OnModuleInit, OnModuleDestroy {
         }
       }
 
+      // Inject the BullMQ retry-attempt number for the X (Twitter) cookie
+      // adapter so it can append an invisible dedupe suffix on retry. X's
+      // anti-duplicate filter silently rejects tweets that are byte-identical
+      // to one posted seconds earlier — without this signal the adapter
+      // cannot know it is on a retry, and every retry would send the SAME
+      // body, all of which X rejects (the "3/3 fail" production symptom).
+      // attemptsMade is 0 on the first run, 1 after the first retry, etc.
+      const publishOptions: Record<string, unknown> = { ...(formatted.options || {}) };
+      if (platform === 'TWITTER_COOKIE') {
+        publishOptions.__xAttempt = job.attemptsMade;
+      }
+
       const result = await adapter.publish(publishCreds, {
         title: formatted.title,
         body: formatted.body,
         url: formatted.url,
         hashtags: formatted.hashtags,
-        options: formatted.options,
+        options: publishOptions,
       });
 
       // 7. SUCCESS
