@@ -10,7 +10,7 @@ import {
   appendDedupeSuffix,
   resolveMediaExtension,
   classifyCreateTweetResponse,
-  isSilentRejectionState,
+  classifySubmitState,
   MAX_TWEET_LENGTH,
   DEDUPE_SUFFIX,
   CREATE_TWEET_RE,
@@ -174,50 +174,86 @@ describe('classifyCreateTweetResponse', () => {
   });
 });
 
-describe('isSilentRejectionState', () => {
-  it('returns true for the exact production-log signature (happy path)', () => {
+describe('classifySubmitState', () => {
+  it('returns "pending" for the in-flight compose state (the old false-positive case)', () => {
+    // This is the EXACT signature the old isSilentRejectionState returned
+    // true for — dialog open, editor holds text, no alert. The new classifier
+    // correctly returns 'pending' so the caller keeps waiting for X's 3-8s
+    // chunked-media finalization instead of throwing a false rejection.
     const diag = {
       url: 'https://x.com/compose/post',
       editorChars: 70,
       attachmentCount: 1,
       alerts: [],
     };
-    expect(isSilentRejectionState(diag)).toBe(true);
+    expect(classifySubmitState(diag)).toBe('pending');
   });
 
-  it('returns false when the URL navigated away from /compose/post (edge: success)', () => {
+  it('returns "submitted" when the success toast is visible (happy path)', () => {
+    const diag = {
+      url: 'https://x.com/compose/post',
+      editorChars: 0,
+      attachmentCount: 0,
+      alerts: [],
+      hasToast: true,
+    };
+    expect(classifySubmitState(diag)).toBe('submitted');
+  });
+
+  it('returns "submitted" when navigated to a /status/{id} permalink (happy path)', () => {
+    const diag = {
+      url: 'https://x.com/me/status/9999',
+      editorChars: 0,
+      attachmentCount: 0,
+      alerts: [],
+    };
+    expect(classifySubmitState(diag)).toBe('submitted');
+  });
+
+  it('returns "submitted" when the dialog closed and URL is /home (X closed after post)', () => {
     const diag = {
       url: 'https://x.com/home',
       editorChars: 0,
       attachmentCount: 0,
       alerts: [],
     };
-    expect(isSilentRejectionState(diag)).toBe(false);
+    expect(classifySubmitState(diag)).toBe('submitted');
   });
 
-  it('returns false when the editor is empty (edge: tweet cleared even though url stayed)', () => {
+  it('returns "rejected-duplicate" when the "already said that" alert is visible', () => {
     const diag = {
       url: 'https://x.com/compose/post',
-      editorChars: 0,
-      attachmentCount: 0,
-      alerts: [],
+      editorChars: 70,
+      attachmentCount: 1,
+      alerts: ['Whoops! You already said that.'],
     };
-    expect(isSilentRejectionState(diag)).toBe(false);
+    expect(classifySubmitState(diag)).toBe('rejected-duplicate');
   });
 
-  it('returns false when an alert is visible (edge: X showed an error toast)', () => {
+  it('returns "rejected-duplicate" when the duplicate text is in bodyTail', () => {
+    const diag = {
+      url: 'https://x.com/compose/post',
+      editorChars: 70,
+      attachmentCount: 1,
+      alerts: [],
+      bodyTail: 'Whoops! You already said that.',
+    };
+    expect(classifySubmitState(diag)).toBe('rejected-duplicate');
+  });
+
+  it('returns "pending" on null/undefined input (error path)', () => {
+    expect(classifySubmitState(null as unknown as undefined)).toBe('pending');
+    expect(classifySubmitState(undefined as unknown as undefined)).toBe('pending');
+  });
+
+  it('returns "pending" when an unrelated alert is visible (X showed a non-duplicate error)', () => {
     const diag = {
       url: 'https://x.com/compose/post',
       editorChars: 70,
       attachmentCount: 1,
       alerts: ['Something went wrong. Try again.'],
     };
-    expect(isSilentRejectionState(diag)).toBe(false);
-  });
-
-  it('returns false on null/undefined input (error path)', () => {
-    expect(isSilentRejectionState(null as unknown as undefined)).toBe(false);
-    expect(isSilentRejectionState(undefined as unknown as undefined)).toBe(false);
+    expect(classifySubmitState(diag)).toBe('pending');
   });
 });
 

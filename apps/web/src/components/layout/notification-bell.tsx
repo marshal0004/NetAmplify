@@ -132,14 +132,23 @@ export const NotificationBell: React.FC = () => {
   );
 
   const toggle = useCallback(() => {
-    setShow((prev) => {
-      if (!prev) {
-        // zero the badge locally — the list call marks read server-side
-        mutateBadge({ total: 0 }, { revalidate: false });
-      }
-      return !prev;
-    });
-  }, [mutateBadge]);
+    setShow((prev) => !prev);
+  }, []);
+
+  // When the dropdown opens, zero the unread badge locally. The list call
+  // (keyed on `show`) marks everything read server-side, so the next poll
+  // would zero it anyway — this just gives instant UI feedback.
+  //
+  // This MUST run in an effect, NOT inside the `setShow` updater. Calling
+  // `mutateBadge` inside the updater triggered React's "Cannot update a
+  // component while rendering a different component" warning, because SWR's
+  // mutate schedules a state update and React 18+ runs updaters during
+  // render. Moving it here decouples it from the render phase.
+  useEffect(() => {
+    if (show) {
+      mutateBadge({ total: 0 }, { revalidate: false });
+    }
+  }, [show, mutateBadge]);
 
   useEffect(() => {
     if (!show) return;

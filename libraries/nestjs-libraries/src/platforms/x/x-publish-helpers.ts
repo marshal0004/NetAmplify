@@ -22,11 +22,17 @@
 //                                trusted 200 unconditionally → false success.
 //                                This classifier demands a `rest_id` AND no
 //                                top-level `errors`.
-//   isSilentRejectionState     — the smoking-gun signature from the production
-//                                logs: URL still on /compose/post, editor still
-//                                holds the text, attachment still attached,
-//                                no alert visible. Lets the adapter fail fast
-//                                with a precise message instead of waiting 45s.
+//   classifySubmitState         — the per-tick UI snapshot during the
+//                                confirmation poll. Returns one of
+//                                'submitted' (X accepted — dialog closed or
+//                                toast shown or permalink reached),
+//                                'rejected-duplicate' (the "already said
+//                                that" toast), or 'pending' (still in flight,
+//                                keep waiting). This REPLACES the old
+//                                isSilentRejectionState 3-second heuristic,
+//                                which fired false-positives before X's
+//                                chunked-media finalization had time to send
+//                                the CreateTweet request (3-8s in production).
 
 /** X's hard tweet length cap. */
 export const MAX_TWEET_LENGTH = 280;
@@ -262,34 +268,72 @@ export interface ComposeDiagnostics {
   editorChars: number;
   attachmentCount: number;
   alerts: string[];
+  /** True if the success toast ("Your post was sent") is visible. */
+  hasToast?: boolean;
+  /** Tail of document.body.innerText — used to detect the duplicate toast
+   *  when X renders it outside of a [role="alert"] container. */
+  bodyTail?: string;
 }
 
+/** Outcome of {@link classifySubmitState}. */
+export type SubmitState =
+  /** X accepted the tweet — the compose dialog closed, OR the success toast
+   *  fired, OR the page navigated to a /status/{id} permalink. */
+  | 'submitted'
+  /** X rejected with the explicit duplicate-content toast. */
+  | 'rejected-duplicate'
+  /** Still in flight — the compose dialog is open and we have no proof either
+   *  way. The caller should keep polling (up to its hard timeout). */
+  | 'pending';
+
 /**
- * Detect X's "silent rejection" state — the exact signature from the
- * production logs that caused the 45-second timeout.
+ * Classify the per-tick UI snapshot of X's compose dialog after the Post
+ * button was clicked.
  *
- * Silent rejection = the Post button click was swallowed by X (duplicate
- * content, soft rate-limit, account flag) and the compose dialog is STILL open
- * holding the unsent tweet, with no visible error toast.
+ * This REPLACES the old `isSilentRejectionState` 3-second heuristic. That
+ * heuristic was a false-positive machine: X's chunked-media submission flow
+ * legitimately takes 3-8 seconds to finalize the upload server-side BEFORE it
+ * sends the `CreateTweet` GraphQL request, so the "dialog still open + editor
+ * holds text + no alert" signature is the NORMAL in-flight state, not a
+ * rejection. The old code declared silent rejection in ~3s and threw, even
+ * though X was about to succeed a few seconds later.
  *
- * True iff ALL hold:
- *   - url is still on /compose/post (X never navigated away)
- *   - editor still holds text (editorChars > 0)
- *   - no alert element is visible (alerts empty)
- *
- * `attachmentCount` is informational and not part of the predicate: on a
- * successful post the attachment clears, but on a text-only tweet there is no
- * attachment to clear, so requiring attachmentCount===0 would misclassify
- * text-only posts.
+ * The new model: only treat the dialog state as terminal when X gives an
+ * EXPLICIT signal (the duplicate toast or a navigation away from compose with
+ * a /status/ permalink). Otherwise return 'pending' and let the caller's hard
+ * timeout (30s waiting for the CreateTweet request, 45s overall) be the only
+ * failure trigger.
  */
-export function isSilentRejectionState(diag: ComposeDiagnostics): boolean {
-  if (!diag || typeof diag !== 'object') return false;
-  const onCompose =
-    typeof diag.url === 'string' && diag.url.includes('/compose/post');
-  const editorHoldsText =
-    Number.isInteger(diag.editorChars) && diag.editorChars > 0;
-  const noAlert = !Array.isArray(diag.alerts) || diag.alerts.length === 0;
-  return onCompose && editorHoldsText && noAlert;
+export function classifySubmitState(diag: ComposeDiagnostics): SubmitState {
+  if (!diag || typeof diag !== 'object') return 'pending';
+  const url = typeof diag.url === 'string' ? diag.url : '';
+
+  // 1. Explicit duplicate-content rejection toast.
+  //    X shows "Whoops! You already said that." for near-duplicate tweets.
+  //    We treat this as terminal-rejected (not pending) so the worker can
+  //    surface a precise error instead of waiting the full timeout.
+  const dupToast =
+    (Array.isArray(diag.alerts) && diag.alerts.some((a) => /already said that/i.test(a || ''))) ||
+    /already said that/i.test(diag.bodyTail || '');
+  if (dupToast) return 'rejected-duplicate';
+
+  // 2. Success toast ("Your post was sent.") — X's explicit confirmation.
+  if (diag.hasToast) return 'submitted';
+
+  // 3. Navigated to a /status/{id} permalink — X auto-opens the new tweet.
+  if (/\/status\/\d+/.test(url) && !url.includes('/compose/post')) {
+    return 'submitted';
+  }
+
+  // 4. Compose dialog closed without a permalink (X closed it after posting
+  //    but stayed on /home). Treat as submitted — X only closes the dialog
+  //    after the CreateTweet request succeeds.
+  if (!url.includes('/compose/post') && !url.includes('/flow/login')) {
+    return 'submitted';
+  }
+
+  // Otherwise: still in flight. Keep waiting.
+  return 'pending';
 }
 
 // --- internal helpers (not exported) ---

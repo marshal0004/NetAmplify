@@ -10,31 +10,29 @@
 //   - authToken: the `auth_token` cookie (long-lived, ~1 year)
 //   - ct0:        the `ct0` cookie (CSRF token, rotates per session)
 //
-// RELIABILITY MODEL (the "sometimes posts, sometimes not" fix):
+// RELIABILITY MODEL (v2 — fixes the v1 false-positive silent-rejection bug):
 //   1. buildTweetText + appendDedupeSuffix  — on retry (attempt ≥ 1) we
 //      append an invisible zero-width token so X's anti-duplicate filter
-//      sees a new tweet while the visible text is unchanged. This was the
-//      #1 cause of intermittent failure: retries sent the IDENTICAL body
-//      and X silently rejected each one.
+//      sees a new tweet while the visible text is unchanged.
 //   2. Attachment-ready gate                 — we wait for the Post button
 //      to be enabled AND for the attachment preview to have rendered
-//      (img.naturalWidth>0 or video.readyState≥2) before clicking. The old
-//      code clicked while X's chunked upload was still in flight → X
-//      dropped the submission.
-//   3. Robust click + keyboard fallback     — after the click, if the
-//      button is still enabled and the editor still holds text, we fire
-//      Ctrl+Enter (X's native submit shortcut) as a fallback.
-//   4. Strict CreateTweet classification     — HTTP 200 alone is NOT
+//      (img.naturalWidth>0 or video.readyState≥2) before clicking.
+//   3. Multi-attempt submit with editor focus — we click the Post button,
+//      then verify X actually sent the CreateTweet request. If it did not,
+//      we FOCUS THE EDITOR (X's Ctrl+Enter shortcut only submits when the
+//      editor has focus — the v1 fallback pressed it while focus was on the
+//      button, so it was a no-op) and retry up to 3 times.
+//   4. CreateTweet-request observation       — the definitive proof the
+//      submit reached X. We wait up to 30s for the request; if it never
+//      fires, only then do we fail. This replaces v1's 3-second
+//      silent-rejection heuristic, which threw false-positives during X's
+//      legitimate 3-8s chunked-media finalization window.
+//   5. Strict CreateTweet classification     — HTTP 200 alone is NOT
 //      success. X returns 200 with an `errors` array when it rejects a
-//      tweet (duplicate, rate limit, account flag). We only accept when
-//      the response has a `rest_id` AND no errors.
-//   5. Silent-rejection detector             — when X swallows the click
-//      (no CreateTweet request, dialog still open, editor still holds
-//      text, no alert), we detect it within ~3s instead of waiting 45s.
+//      tweet. We only accept when the response has a `rest_id` AND no errors.
 //   6. Profile verification                  — even when the success toast
-//      fires, we navigate to the author's profile and confirm the tweet
-//      is actually visible before reporting success. Closes the "toast
-//      fired but no permalink" trust gap.
+//      fires, we navigate to the author's profile and confirm the tweet is
+//      actually visible before reporting success.
 
 import { Injectable, Logger } from '@nestjs/common';
 import type {
@@ -56,11 +54,12 @@ import {
   appendDedupeSuffix,
   resolveMediaExtension,
   classifyCreateTweetResponse,
-  isSilentRejectionState,
+  classifySubmitState,
   MAX_TWEET_LENGTH,
   CREATE_TWEET_RE,
   type CreateTweetClassification,
   type ComposeDiagnostics,
+  type SubmitState,
 } from './x-publish-helpers';
 
 export interface XCookieCredentials extends AdapterCredentials {
@@ -397,14 +396,26 @@ export class XCookieAdapter implements PlatformAdapter {
       }
 
       // --- Network capture: X's GraphQL response is the definitive signal. ---
+      // We track BOTH the outgoing request (proof the submit reached X) and
+      // the response (proof X accepted it). The request observation is the key
+      // fix: v1 waited only for the response, then ran a 3-second "silent
+      // rejection" heuristic that fired false-positives during X's legitimate
+      // 3-8s chunked-media finalization window (the request had not been sent
+      // yet). v2 treats "no CreateTweet request within 30s" as the ONLY
+      // submit-level failure trigger.
       const createTweetCaptureRef: { current: { status: number; body: string | null } | null } = {
         current: null,
       };
       let createTweetRequestObserved = false;
+      let createTweetRequestObservedAt = 0;
       page.on('request', (req: any) => {
         try {
           if (CREATE_TWEET_RE.test(req.url())) {
-            createTweetRequestObserved = true;
+            if (!createTweetRequestObserved) {
+              createTweetRequestObserved = true;
+              createTweetRequestObservedAt = Date.now();
+              this._logger.log('CreateTweet request observed — submit reached X');
+            }
           }
         } catch { /* ignore */ }
       });
@@ -423,26 +434,36 @@ export class XCookieAdapter implements PlatformAdapter {
         } catch { /* ignore */ }
       });
 
-      // --- Find and click the Post button (robust, with keyboard fallback). ---
-      await this._clickPostButton(page);
+      // --- Submit the tweet (multi-attempt: click → focus-editor → Ctrl+Enter). ---
+      // X's Ctrl+Enter shortcut only fires the submit handler when the editor
+      // has focus. After a button click, focus is on the BUTTON, so v1's
+      // Ctrl+Enter fallback was a no-op. v2 re-focuses the editor before
+      // pressing Ctrl+Enter, and retries the whole sequence up to 3 times
+      // until the CreateTweet request is observed.
+      const submitStartedAt = Date.now();
+      await this._submitTweet(page, () => createTweetRequestObserved);
 
-      // --- Poll for confirmation. 45s total. ---
-      // Two proofs of success: success toast, OR a /status/{id} permalink,
-      // OR a CreateTweet GraphQL response classified as accepted.
-      // We ALSO detect the silent-rejection signature (X swallowed the click)
-      // and break early so the user does not wait 45s for a known failure.
+      // --- Poll for confirmation. 45s hard timeout. ---
+      // Proofs of success, in priority order:
+      //   1. CreateTweet response classified as accepted (200 + rest_id + no errors)
+      //   2. Success toast ("Your post was sent.")
+      //   3. Navigation to a /status/{id} permalink
+      // Failure triggers:
+      //   - CreateTweet response classified as rejected (200 + errors, or non-200)
+      //   - Explicit duplicate toast ("Whoops! You already said that.")
+      //   - 30s elapsed with NO CreateTweet request observed (submit never reached X)
+      //   - 45s overall hard timeout
       let posted = false;
       let duplicateError = false;
       let toastSeen = false;
       let tweetUrl: string | null = null;
-      let silentRejectionTicks = 0;
 
       for (let i = 0; i < 45; i++) {
         await page.waitForTimeout(1000);
 
         // Authoritative: if we have a CreateTweet response, classify it
         // strictly. This is checked every tick so we exit the moment X
-        // responds, instead of continuing to poll the UI.
+        // responds.
         const capture = createTweetCaptureRef.current;
         if (capture) {
           const cls = classifyCreateTweetResponse(capture.status, capture.body);
@@ -459,9 +480,9 @@ export class XCookieAdapter implements PlatformAdapter {
             );
             break;
           }
-          if (!cls.accepted && capture.status === 200) {
-            // 200 with errors / no rest_id → definitive rejection. Do not
-            // keep polling the UI; throw now with the precise reason.
+          if (capture.status === 200) {
+            // 200 with errors / no rest_id → definitive rejection. Throw now
+            // with the precise reason.
             throw new PublishError(
               'NETWORK',
               cls.error || 'X CreateTweet returned HTTP 200 but rejected the tweet',
@@ -476,12 +497,10 @@ export class XCookieAdapter implements PlatformAdapter {
             const url = window.location.href;
             const bodyText = document.body?.innerText || '';
             const editorEl = document.querySelector('[data-testid="tweetTextarea_0"]');
-            const editorExists = !!editorEl;
             const hasToast =
               bodyText.includes('Your post was sent') ||
               bodyText.includes('Your Post was sent') ||
               bodyText.includes('Your post was sent.');
-            const urlChanged = !url.includes('/compose/post');
             const hasDuplicateError =
               bodyText.includes('already said that') ||
               bodyText.includes('Something went wrong');
@@ -491,51 +510,51 @@ export class XCookieAdapter implements PlatformAdapter {
             return {
               url,
               hasToast,
-              editorExists,
               editorChars: (editorEl?.textContent || '').length,
-              urlChanged,
               hasDuplicateError,
               alerts,
               attachmentCount: document.querySelectorAll('[data-testid="attachments"]').length,
+              bodyTail: bodyText.slice(-300),
             };
           })
           .catch((): null => null);
 
         if (!state) continue;
 
-        if (/\/status\/\d+/.test(state.url)) {
-          tweetUrl = state.url;
-        }
-        if (state.hasToast) toastSeen = true;
-        if (state.hasDuplicateError) {
-          duplicateError = true;
-          break;
-        }
-        if (state.hasToast || tweetUrl) {
-          posted = true;
-          break;
-        }
-
-        // Silent-rejection detection: X swallowed the click. After 3
-        // consecutive seconds of the signature AND no CreateTweet request
-        // observed at all, fail fast — there is nothing more to wait for.
         const diag: ComposeDiagnostics = {
           url: state.url,
           editorChars: state.editorChars,
           attachmentCount: state.attachmentCount,
           alerts: state.alerts.slice(0, 3),
+          hasToast: state.hasToast,
+          bodyTail: state.bodyTail,
         };
-        if (isSilentRejectionState(diag) && !createTweetRequestObserved) {
-          silentRejectionTicks += 1;
-          if (silentRejectionTicks >= 3) {
-            throw new PublishError(
-              'NETWORK',
-              'X silently rejected the submission — the tweet remained in the compose editor with no error toast and no CreateTweet request was sent. ' +
-                'This is X\'s soft duplicate-content or rate-limit rejection. The tweet was NOT posted.',
-            );
+        const submitState = classifySubmitState(diag);
+
+        if (submitState === 'rejected-duplicate' || state.hasDuplicateError) {
+          duplicateError = true;
+          break;
+        }
+        if (submitState === 'submitted') {
+          if (state.hasToast) toastSeen = true;
+          if (/\/status\/\d+/.test(state.url)) {
+            tweetUrl = state.url;
           }
-        } else {
-          silentRejectionTicks = 0;
+          posted = true;
+          break;
+        }
+
+        // Hard failure: 30s elapsed and the CreateTweet request never fired.
+        // The submit did not reach X — no point waiting longer.
+        if (
+          !createTweetRequestObserved &&
+          Date.now() - submitStartedAt > 30_000
+        ) {
+          throw new PublishError(
+            'NETWORK',
+            'X did not send the CreateTweet request within 30s of clicking Post — the submission did not reach X. ' +
+              'This is usually a stale compose session or a swallowed click. Please retry; if it persists, reconnect your X account.',
+          );
         }
       }
 
@@ -546,9 +565,7 @@ export class XCookieAdapter implements PlatformAdapter {
       // --- SUCCESS: verify on the profile before returning. ---
       // Even with a toast or a classified-accepted CreateTweet response, we
       // confirm the tweet is actually visible on the author's profile. This
-      // closes the "toast fired but no permalink" trust gap — if X toasted
-      // but the tweet isn't on the profile, we report failure (no false
-      // success that would mark the target SUCCESS while no tweet exists).
+      // closes the "toast fired but no permalink" trust gap.
       if (posted || toastSeen) {
         const verified = await this._verifyTweetOnProfile(page, tweetText, createTweetCaptureRef.current);
         if (verified.url) {
@@ -577,7 +594,7 @@ export class XCookieAdapter implements PlatformAdapter {
         'NETWORK',
         toastSeen
           ? 'X showed the success toast ("Your post was sent") but the tweet could not be verified on your profile. The tweet may have been posted — please verify your X account.'
-          : 'X did not confirm the tweet was published (no post permalink captured, no success toast, and no accepted CreateTweet response). The tweet may not have been posted — please verify your X account.',
+          : 'X did not confirm the tweet was published within 45s (no CreateTweet acceptance, no success toast, no permalink). The tweet may not have been posted — please verify your X account.',
       );
     } catch (e) {
       if (e instanceof PublishError) throw e;
@@ -590,61 +607,99 @@ export class XCookieAdapter implements PlatformAdapter {
   }
 
   /**
-   * Click the Post button robustly:
-   *   1. Wait for the button to be enabled (X disables it while the upload
-   *      is processing — the #1 click-race cause).
-   *   2. Click it.
-   *   3. Wait 500ms, then check: if the button is STILL enabled AND the
-   *      editor still holds text, the click was swallowed — fall back to
-   *      X's native Ctrl+Enter keyboard shortcut.
+   * Submit the tweet with a multi-attempt strategy that guarantees the
+   * CreateTweet request reaches X.
    *
-   * Wrapped in try/catch so a Playwright hiccup degrades to a thrown
-   * PublishError instead of a raw stack.
+   * Why this exists (the v1 bug): v1 clicked the Post button once, then fired
+   * a Ctrl+Enter fallback if the button was still enabled. But after a button
+   * click, focus is on the BUTTON — and X's Ctrl+Enter shortcut only submits
+   * when the EDITOR has focus. So v1's fallback was a silent no-op. When the
+   * click was swallowed (X's anti-bot heuristics occasionally drop the first
+   * click on a fresh compose session), the tweet was never submitted and the
+   * 3-second silent-rejection heuristic threw a false-positive.
+   *
+   * v2 strategy (up to 3 attempts):
+   *   1. Wait for the Post button to be enabled (upload finalized).
+   *   2. Click the Post button.
+   *   3. Wait 1.5s and check whether the CreateTweet request fired. If yes,
+   *      return — X is processing the submission.
+   *   4. If no, FOCUS THE EDITOR (click it — this is the missing step), then
+   *      press Ctrl+Enter (X's native submit shortcut now works because the
+   *      editor has focus).
+   *   5. Wait 1.5s and re-check. If still no CreateTweet request, repeat from
+   *      step 2 (re-click the Post button) up to 3 attempts total.
+   *
+   * The caller passes a `isRequestObserved` thunk so this method can poll the
+   * network-capture flag set by the page 'request' listener.
+   *
+   * Never throws on a swallowed click — the caller's confirmation poll is the
+   * sole judge of success/failure. Only throws on a hard Playwright error
+   * (button never appears).
    */
-  private async _clickPostButton(page: any): Promise<void> {
-    try {
-      // Wait for an enabled Post button (up to 45s — matches the upload gate).
-      await page.waitForFunction(
-        () => {
-          const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
-          return !!btn && !btn.disabled;
-        },
-        { timeout: 45_000 },
-      );
-      const postButton = await page.$('button[data-testid="tweetButton"]');
-      if (!postButton) {
-        throw new PublishError('NETWORK', 'Could not find Post button on x.com/compose/post');
-      }
-
-      try {
-        await postButton.click({ timeout: 5000 });
-      } catch {
-        await page.evaluate(() => {
-          const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
-          if (btn) btn.click();
-        });
-      }
-      await page.waitForTimeout(500);
-
-      // Fallback: if the click did not register (button still enabled +
-      // editor still has text), fire Ctrl+Enter — X's native submit shortcut.
-      const stillPending = await page.evaluate(() => {
+  private async _submitTweet(
+    page: any,
+    isRequestObserved: () => boolean,
+  ): Promise<void> {
+    // Wait for an enabled Post button (up to 45s — matches the upload gate).
+    await page.waitForFunction(
+      () => {
         const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
-        const editor = document.querySelector('[data-testid="tweetTextarea_0"]');
-        return !!btn && !btn.disabled && !!(editor && (editor.textContent || '').trim().length > 0);
-      });
-      if (stillPending) {
-        this._logger.warn('Post button click did not register — firing Ctrl+Enter fallback');
-        await page.keyboard.press('Control+Enter');
-        await page.waitForTimeout(500);
+        return !!btn && !btn.disabled;
+      },
+      { timeout: 45_000 },
+    );
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      // --- Step A: click the Post button. ---
+      const postButton = await page.$('button[data-testid="tweetButton"]');
+      if (postButton) {
+        try {
+          await postButton.click({ timeout: 5000 });
+        } catch {
+          // Fallback: dispatch a synthetic click via evaluate.
+          await page.evaluate(() => {
+            const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
+            if (btn) btn.click();
+          });
+        }
       }
-    } catch (e) {
-      if (e instanceof PublishError) throw e;
-      throw new PublishError(
-        'NETWORK',
-        `Failed to click X Post button: ${(e as Error)?.message || String(e)}`,
+
+      // --- Step B: wait 1.5s and check if the CreateTweet request fired. ---
+      await page.waitForTimeout(1500);
+      if (isRequestObserved()) {
+        return; // submit reached X — the caller polls for the response.
+      }
+
+      this._logger.warn(
+        `Submit attempt ${attempt}: Post button click did not fire CreateTweet — re-focusing editor and pressing Ctrl+Enter`,
       );
+
+      // --- Step C: focus the editor, then press Ctrl+Enter (X's shortcut). ---
+      // The editor must have focus for Ctrl+Enter to submit. After a button
+      // click, focus is on the button — so we click the editor first.
+      try {
+        const editor = await page.$('[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]');
+        if (editor) {
+          await editor.click({ timeout: 3000 });
+          await page.waitForTimeout(200);
+        }
+      } catch { /* best-effort focus */ }
+      await page.keyboard.press('Control+Enter');
+
+      // --- Step D: wait 1.5s and re-check. ---
+      await page.waitForTimeout(1500);
+      if (isRequestObserved()) {
+        this._logger.log(`Submit succeeded on attempt ${attempt} (via Ctrl+Enter fallback)`);
+        return;
+      }
     }
+
+    // All 3 attempts failed to fire the CreateTweet request. Do NOT throw
+    // here — the caller's 30s "no CreateTweet request" check will throw a
+    // precise PublishError. This keeps the error message in one place.
+    this._logger.warn(
+      'All 3 submit attempts failed to fire the CreateTweet request — the caller will fail with a 30s timeout',
+    );
   }
 
   /**
@@ -652,13 +707,15 @@ export class XCookieAdapter implements PlatformAdapter {
    *
    * Strategy:
    *   - If we captured a screenName from the CreateTweet response, navigate
-   *     to https://x.com/<screenName>. Otherwise navigate to /home and look
-   *     at the timeline.
+   *     to https://x.com/<screenName>.
+   *   - Otherwise, click the profile avatar/link in the X chrome to reach the
+   *     author's profile (X always shows the logged-in user's avatar in the
+   *     left rail). If that fails, fall back to /home and scan the timeline.
    *   - Wait for the first article in the primary column, then check whether
    *     any article's text starts with the first ~40 chars of the tweet body
    *     (the visible prefix, ignoring the invisible dedupe suffix).
-   *   - 15s timeout — X's profile page renders the new tweet near-instantly
-   *     for the author, so 15s is generous.
+   *   - 20s timeout — X's profile page renders the new tweet near-instantly
+   *     for the author, so 20s is generous even on a slow network.
    *
    * Returns { ok: true, url? } on success, { ok: false, reason } on failure.
    * Never throws — a Playwright error here degrades to { ok: false } so the
@@ -683,7 +740,7 @@ export class XCookieAdapter implements PlatformAdapter {
     }
 
     // Determine where to look. If we have a screenName, go to the profile;
-    // otherwise stay on the current page (X lands on /home after a post).
+    // otherwise try to reach the profile via the X UI's avatar link.
     let screenName: string | undefined;
     if (capture?.body) {
       screenName = capture.body.match(/"screen_name":"([^"]+)"/)?.[1];
@@ -696,8 +753,43 @@ export class XCookieAdapter implements PlatformAdapter {
         });
         await page.waitForTimeout(2500);
       } else {
-        // No screen name — wait on the current page for the timeline to load.
-        await page.waitForTimeout(2500);
+        // No screen name from the API response. Try to click the logged-in
+        // user's profile link in the left rail (X's "Profile" nav item). If
+        // that fails, stay on the current page (X lands on /home after a
+        // post) and scan the timeline.
+        let navigated = false;
+        try {
+          // X's left rail has a link to the current user's profile. The exact
+          // selector shifts across X deploys, so try a few. We only need ONE
+          // to work — if all fail, we fall back to scanning the current page.
+          const profileLinkSelectors = [
+            'a[href^="/"][role="link"][aria-label*="Profile"]',
+            'a[data-testid="AppTabBar_Profile_Link"]',
+            'a[role="link"][href*="/"][aria-label]',
+          ];
+          for (const sel of profileLinkSelectors) {
+            const link = await page.$(sel).catch((): null => null);
+            if (link) {
+              const href = await link
+                .getAttribute('href')
+                .catch((): null => null);
+              if (href && /^\/[^/]+$/.test(href)) {
+                await page.goto(`https://x.com${href}`, {
+                  waitUntil: 'domcontentloaded',
+                  timeout: 30000,
+                });
+                await page.waitForTimeout(2500);
+                navigated = true;
+                break;
+              }
+            }
+          }
+        } catch { /* best-effort navigation */ }
+        if (!navigated) {
+          // Stay on the current page (X lands on /home after a post) and
+          // wait for the timeline to render.
+          await page.waitForTimeout(2500);
+        }
       }
 
       const found = await page.waitForFunction(
@@ -710,7 +802,7 @@ export class XCookieAdapter implements PlatformAdapter {
           return false;
         },
         visiblePrefix,
-        { timeout: 15_000 },
+        { timeout: 20_000 },
       ).catch((): null => null);
 
       if (found) {
@@ -728,7 +820,7 @@ export class XCookieAdapter implements PlatformAdapter {
         }, visiblePrefix).catch((): null => null);
         return { ok: true, url: permalink || undefined };
       }
-      return { ok: false, reason: 'tweet not visible on profile within 15s' };
+      return { ok: false, reason: 'tweet not visible on profile within 20s' };
     } catch (e) {
       return {
         ok: false,

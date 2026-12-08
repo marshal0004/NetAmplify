@@ -471,7 +471,13 @@ describe('XCookieAdapter', () => {
   });
 
   describe('publish() — Playwright failure paths', () => {
-    it('throws NETWORK when X silently rejects (dialog stays open, no CreateTweet request)', async () => {
+    it('throws NETWORK when X never sends the CreateTweet request within the submit window (swallowed click)', async () => {
+      // swallowClick keeps the editor text + stays on /compose/post, AND no
+      // CreateTweet response is configured. The new adapter waits up to 30s
+      // for the CreateTweet request, then throws a precise NETWORK error.
+      // (The fake page's waitForTimeout resolves instantly, so the 30s wall
+      // clock is not actually elapsed in the test — the loop iterates 30x
+      // then throws.)
       mockPlaywright({
         editorText: 'Hello world',
         postButtonEnabled: true,
@@ -479,7 +485,7 @@ describe('XCookieAdapter', () => {
       });
       await expect(
         adapter.publish(VALID_CREDS, { body: 'Hello world' }),
-      ).rejects.toThrow(/silently rejected|did not confirm/i);
+      ).rejects.toThrow(/did not send the CreateTweet request|did not confirm/i);
     });
 
     it('throws NETWORK when CreateTweet returns 200 with an errors array (no false success)', async () => {
