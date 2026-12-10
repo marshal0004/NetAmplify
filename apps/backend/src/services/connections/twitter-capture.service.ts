@@ -83,6 +83,10 @@ export class TwitterCaptureService {
 
     let context: BrowserContext | null = null;
 
+    // v9: hoisted so the finally block can set it before its own
+    // context.close() (see the comment there).
+    let captureComplete = false;
+
     try {
       // Resolve a Chromium executable before launching. ensureChromiumAvailable
       // scans the Playwright cache + system PATH, and auto-installs via
@@ -143,13 +147,12 @@ export class TwitterCaptureService {
       });
 
       // Detect if the browser was closed by the user before login completed.
-      // captureComplete is set to true right before the success return, so the
-      // close handler (which ALSO fires when we close the browser ourselves in
-      // the finally block after a successful capture) doesn't log a spurious
-      // "User closed the browser window before login completed" WARN right
-      // after "✓ Capture complete".
+      // captureComplete (v9: hoisted above the try) is set to true right
+      // before the success return AND in the finally block before our own
+      // context.close() — so the handler below doesn't log a spurious
+      // "User closed the browser window" WARN after "✓ Capture complete"
+      // or after a failure-cleanup close.
       let userClosedBrowser = false;
-      let captureComplete = false;
       page.on('close', () => {
         userClosedBrowser = true;
         if (!captureComplete) {
@@ -330,15 +333,33 @@ export class TwitterCaptureService {
               'in the opened window (username + password), or use the manual cookie input fallback.',
           );
         }
-        // Re-verify the NEW cookies before accepting them.
-        this._logger.log('Verifying the NEW session is alive on x.com/home...');
+        // v9: a CHANGED auth_token value is itself proof of a live login.
+        // X only mints a new auth_token server-side when a login completes —
+        // a dead session keeps the old value forever (that's what made the
+        // 09:54 incident possible). The re-poll above already required a
+        // value DIFFERENT from the rejected one, so these cookies are fresh
+        // by construction.
+        //
+        // The 12/10 13:32 incident: v8 re-ran the same 15s marker probe on
+        // /home as a HARD gate. The user HAD just logged in (poll URL
+        // i/jf/onboarding/web?mode=login → "✓ NEW auth_token + ct0" at
+        // 13:32:03), but the probe still saw no markers 15s later and
+        // rejected the fresh login at the finish line ("The new cookies
+        // still show a logged-out x.com/home") → the finally block closed
+        // the window → "doesn't connect, doesn't capture, closes itself".
+        // That marker probe has NEVER succeeded in this environment (it
+        // false-failed in every incident: v7's 3s one-shot at 10:30, v8's
+        // 15s poll at 13:32 — both on pages whose title said "Home / X").
+        // The re-verify is now ADVISORY ONLY: warn, then continue to the
+        // username scrape; the publish-time session guard remains the
+        // backstop if the session really is dead.
+        this._logger.log('Soft-verifying the NEW session on x.com/home (advisory only)...');
         const recheck = await this._verifySessionAlive(page);
         if (recheck === 'loggedOut') {
-          await this._logFinalState(page);
-          throw new ServiceError(
-            'VALIDATION_ERROR',
-            'The new cookies still show a logged-out x.com/home — X may be blocking this browser session. ' +
-              'Try again (the persistent profile usually recovers), or paste auth_token + ct0 manually.',
+          this._logger.warn(
+            'Could not confirm the new session on /home via the side-nav markers (page slow to hydrate, or X ' +
+              'served the logged-out shell). Proceeding anyway — the auth_token VALUE changed, which only happens ' +
+              'on a real server-side login. The publish-time session guard remains the backstop.',
           );
         }
       }
@@ -440,7 +461,16 @@ export class TwitterCaptureService {
       }
       throw new ServiceError('INTERNAL', `Twitter capture failed: ${msg}`);
     } finally {
-      // Always close the context (saves the persistent profile), even on error
+      // Always close the context (saves the persistent profile), even on error.
+      // v9: mark the capture "complete" FIRST — our own context.close() below
+      // fires the page 'close' event, and with captureComplete still false it
+      // logged a spurious "User closed the browser window before login
+      // completed" WARN after every failure (the 13:32:18 log line was this,
+      // NOT an actual user close — the user had logged in and the window
+      // closed by itself because the re-verify rejected the fresh session).
+      // A REAL user close fires the event long before this finally runs, so
+      // genuine closes are still logged correctly.
+      captureComplete = true;
       if (context) {
         try {
           await context.close();
@@ -515,16 +545,39 @@ export class TwitterCaptureService {
   }
 
   /**
-   * v7: does the current page show a SIGNED-IN X session? True iff any of the
-   * signed-in markers is present (side-nav profile link, account-switcher
-   * chip, data-loggedin="true" root). Never throws — a probe failure returns
-   * false (the caller's liveness check then keeps waiting / fails safely).
+   * v9: verify the browser session is actually alive — navigate to
+   * x.com/home and wait for positive signed-in evidence.
    *
-   * Used by the v8 session guard: auth_token+ct0 being present in the
-   * profile does NOT mean the session is alive on X's servers — X can render
-   * the logged-out shell while still carrying the (dead) cookies.
+   * Returns:
+   *   'alive'       — signed-in evidence present (accept the cookies)
+   *   'loggedOut'   — page settled with NO signed-in evidence after 15s
+   *                   (dead session — reject the cookies)
+   *   'unavailable' — navigation or probing failed (do NOT guess; the
+   *                   publish-time session guard remains the backstop)
+   *
+   * Signed-in evidence (v9, in order of reliability — the 13:32 incident
+   * proved the marker probe ALONE never fires in this environment):
+   *   1. Page title "Home / X" — X's signed-in home title. A logged-out
+   *      visitor to /home is redirected to the sign-in wall whose title is
+   *      "X. It's what's happening", so this title cannot appear for a dead
+   *      session. It is server-rendered (arrives with the HTML, no hydration
+   *      wait). In BOTH incidents (10:30 v7, 13:32 v8) the diagnostics kept
+   *      showing this title for minutes while the marker probe returned
+   *      false — the sessions were LIVE and the probe was the false
+   *      negative.
+   *   2. The React side-nav markers (kept as secondary; they mount late and
+   *      have never been observed to fire in this environment).
    */
   private async _pageShowsSignedIn(page: Page): Promise<boolean> {
+    // Signal 1 (v9): server-rendered title. Checked FIRST — it needs no
+    // hydration and is decisive for /home.
+    try {
+      const title = await page.title();
+      if (/^Home\s*\/\s*X/i.test(title)) return true;
+    } catch {
+      // fall through to the markers
+    }
+    // Signal 2: React side-nav markers (may not have mounted yet).
     try {
       return await page.evaluate(
         () =>

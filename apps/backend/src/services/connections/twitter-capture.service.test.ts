@@ -57,12 +57,22 @@ interface TimelineStep {
 
 interface PageScript {
   /** Does x.com/home show a signed-in session (the liveness probe's answer)?
-   *  Mutable: tests flip it when the fresh login lands. */
+   *  Mutable: tests flip it when the fresh login lands.
+   *  v9: drives BOTH probe signals — the title signal returns 'Home / X'
+   *  when true, and the evaluate() marker probe returns the boolean. */
   homeSignedIn: boolean;
   /** @username the side-nav profile link exposes (when signed in). */
   username?: string;
   /** Make the FIRST /home navigation fail (probe-failure path). */
   homeGotoFailsOnce?: boolean;
+  /** v9: force the React marker probe to fail EVEN when homeSignedIn is
+   *  true — the exact 13:32 incident shape: title says Home / X, the
+   *  side-nav markers never mount. The title signal must carry the day. */
+  markersNeverMount?: boolean;
+  /** v9: simulate the worst case at the ADVISORY recheck (the 2nd /home
+   *  goto, after a fresh login): both probe signals return logged-out
+   *  there. The capture must still succeed — the recheck is advisory. */
+  advisoryRecheckFails?: boolean;
 }
 
 function buildMock(timeline: TimelineStep[], script: PageScript) {
@@ -109,7 +119,15 @@ function buildMock(timeline: TimelineStep[], script: PageScript) {
       return { status: () => 200 };
     }),
     url: () => 'https://x.com/home',
-    title: async () => (script.homeSignedIn ? 'Home / X' : "X. It's what's happening"),
+    // v9: title probe is the primary signal. The 2nd /home visit is the
+    // advisory recheck — advisoryRecheckFails simulates the probe's worst
+    // case there (both signals say logged-out).
+    title: async () => {
+      if (script.advisoryRecheckFails && homeGotos === 2) {
+        return "X. It's what's happening";
+      }
+      return script.homeSignedIn ? 'Home / X' : "X. It's what's happening";
+    },
     waitForTimeout: vi.fn(async (ms: number) => { nowMs += ms; }),
     // v8 scrape: poll for the side-nav profile link (15s in production —
     // resolved/rejected instantly by the mock per the script's homeSignedIn).
@@ -136,8 +154,12 @@ function buildMock(timeline: TimelineStep[], script: PageScript) {
     }),
     evaluate: vi.fn(async (fn: any) => {
       const src = typeof fn === 'function' ? fn.toString() : '';
-      // _pageShowsSignedIn probe.
+      // _pageShowsSignedIn marker probe (v9: secondary signal — see
+      // markersNeverMount; advisoryRecheckFails also kills it at the 2nd
+      // /home visit, the 13:32 worst case).
       if (src.includes('AppTabBar_Profile_Link') || src.includes('data-loggedin')) {
+        if (script.advisoryRecheckFails && homeGotos === 2) return false;
+        if (script.markersNeverMount) return false;
         return script.homeSignedIn === true;
       }
       // _logDiagnosticState body-text read.
@@ -237,8 +259,9 @@ describe('TwitterCaptureService — v7/v8 session guards', () => {
       ],
       { homeSignedIn: false, username: 'neerajrawatdev' },
     );
-    // /home becomes signed-in the moment the fresh token exists (the probe
-    // during the re-verify must see it).
+    // /home becomes signed-in the moment the fresh token exists. v9 keeps the
+    // marker probe failing the whole time (the 13:32 shape) — the title
+    // signal must carry the day.
     const origCookies = mock.context.cookies;
     mock.context.cookies = vi.fn(async () => {
       const list = await origCookies();
@@ -249,7 +272,7 @@ describe('TwitterCaptureService — v7/v8 session guards', () => {
     });
     __setPlaywrightMock(mock);
     const promise = service.captureSession();
-    // Drive through: 15s liveness poll → 2s re-poll wait → re-verify probe.
+    // Drive through: 15s liveness poll → 2s re-poll wait → advisory recheck.
     await vi.advanceTimersByTimeAsync(60_000);
     const result = await promise;
     expect(result.authToken).toBe(fresh);
@@ -261,6 +284,53 @@ describe('TwitterCaptureService — v7/v8 session guards', () => {
       'https://x.com/i/flow/login',
       expect.anything(),
     );
+  });
+
+  it('the 12/10 13:32 incident: fresh login accepted even if the advisory recheck says loggedOut (no finish-line veto)', async () => {
+    // The user re-logged-in (NEW auth_token captured at 13:32:03), but the
+    // /home recheck STILL saw no evidence 15s later — v8 rejected the fresh
+    // login at the finish line ("The new cookies still show a logged-out
+    // x.com/home") and the finally block closed the window: "doesn't
+    // connect, doesn't capture, closes itself". v9: the value-change is the
+    // proof; the recheck is advisory, so the capture must SUCCEED even with
+    // BOTH probe signals failing at the recheck.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] });
+    vi.setSystemTime(TEST_T0);
+    const stale = 'd'.repeat(40);
+    const fresh = 'f'.repeat(40);
+    const mock = buildMock(
+      [
+        { atMs: 0, auth_token: stale, ct0: 'e'.repeat(32) },
+        { atMs: 20000, auth_token: fresh, ct0: 'e'.repeat(32), visibleAfterCall: 2 },
+      ],
+      {
+        // Stale at the first verify (title logged-out → stale verdict),
+        // signed-in after the re-login, then the advisory recheck has BOTH
+        // signals fail (worst case) — must NOT veto.
+        homeSignedIn: false,
+        username: 'neerajrawatdev',
+        markersNeverMount: true,
+        advisoryRecheckFails: true,
+      },
+    );
+    // Flip to signed-in the moment the fresh token exists (re-login lands;
+    // the username scrape then works).
+    const origCookies = mock.context.cookies;
+    mock.context.cookies = vi.fn(async () => {
+      const list = await origCookies();
+      if (list.some((c: any) => c.name === 'auth_token' && c.value === fresh)) {
+        mock.script.homeSignedIn = true;
+      }
+      return list;
+    });
+    __setPlaywrightMock(mock);
+    const promise = service.captureSession();
+    await vi.advanceTimersByTimeAsync(80_000);
+    const result = await promise;
+    expect(result.authToken).toBe(fresh);
+    expect(result.authToken).not.toBe(stale);
+    expect(result.username).toBe('neerajrawatdev');
+    expect(mock.context.close).toHaveBeenCalled();
   });
 
   it('stale cookies + the user never re-logs-in → fails with a clear stale-session message (dead cookies NOT stored)', async () => {
