@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { publishApi } from '@/lib/api';
+import { getErrorMessage } from '@/lib/errors';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 
 const statusConfig: Record<string, string> = {
@@ -15,10 +17,27 @@ const statusConfig: Record<string, string> = {
 export function History() {
  const [platformFilter, setPlatformFilter] = useState('');
  const [statusFilter, setStatusFilter] = useState('');
+ const [retryErrors, setRetryErrors] = useState<Record<string, string>>({});
+ const queryClient = useQueryClient();
 
  const { data, isLoading } = useQuery({
  queryKey: ['posts', 1, platformFilter, statusFilter],
  queryFn: () => publishApi.list(1, 20, { platform: platformFilter || undefined, status: statusFilter || undefined }),
+ });
+
+ // Retry a FAILED target from history. The backend resets it to QUEUED with
+ // a fresh 3-attempt cycle (total cap 9 attempts across all retries), so
+ // this works even after the original attempts were exhausted.
+ const retryMutation = useMutation({
+ mutationFn: ({ postId, targetId }: { postId: string; targetId: string }) =>
+ publishApi.retry(postId, targetId),
+ onSuccess: (_data, { targetId }) => {
+ setRetryErrors((prev) => ({ ...prev, [targetId]: '' }));
+ queryClient.invalidateQueries({ queryKey: ['posts'] });
+ },
+ onError: (err, { targetId }) => {
+ setRetryErrors((prev) => ({ ...prev, [targetId]: getErrorMessage(err) }));
+ },
  });
 
  return (
@@ -63,19 +82,48 @@ export function History() {
  </div>
  <div className="space-y-2">
  {item.post.targets.map((target) => (
- <div key={target.id} className="flex items-center justify-between rounded-lg bg-card px-3 py-2">
+ <div key={target.id} className="rounded-lg bg-card px-3 py-2">
+ <div className="flex items-center justify-between">
  <div className="flex items-center gap-3">
  <span className={`rounded-md px-2 py-0.5 text-xs font-mono ${statusConfig[target.status] ?? statusConfig.QUEUED}`}>
  {target.status}
  </span>
  <span className="text-sm font-medium text-white">{target.platform}</span>
+ {typeof target.attempts === 'number' && target.attempts > 0 && (
+ <span className="text-xs text-muted-foreground" title="Total attempts across all retries">
+ ×{target.attempts}
+ </span>
+ )}
  </div>
  <div className="flex items-center gap-3">
- {target.error && <span className="max-w-xs truncate text-xs text-destructive" title={target.error}>{target.error}</span>}
+ {target.error && (
+ <span className="max-w-xs truncate text-xs text-destructive" title={target.error}>
+ {target.error}
+ </span>
+ )}
  {target.platformPostUrl && (
  <a href={target.platformPostUrl} target="_blank" rel="noreferrer" className="text-xs text-primary hover:underline">View →</a>
  )}
+ {target.status === 'FAILED' && (
+ <Button
+ size="sm"
+ variant="outline"
+ className="h-7 px-3 text-xs hover:bg-primary/10 hover:text-primary"
+ disabled={retryMutation.isPending && retryMutation.variables?.targetId === target.id}
+ onClick={() =>
+ retryMutation.mutate({ postId: item.post.id, targetId: target.id })
+ }
+ >
+ {retryMutation.isPending && retryMutation.variables?.targetId === target.id
+ ? 'Retrying…'
+ : 'Retry'}
+ </Button>
+ )}
  </div>
+ </div>
+ {retryErrors[target.id] && (
+ <p className="mt-1 text-xs text-destructive">{retryErrors[target.id]}</p>
+ )}
  </div>
  ))}
  </div>

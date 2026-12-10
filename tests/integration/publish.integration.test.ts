@@ -220,5 +220,57 @@ describe('Integration: Publish', () => {
       const res = await test.request.post('/api/posts/post-1/targets/target-1/retry');
       expect(res.status).toBe(401);
     });
+
+    // Helper: publish + force the target into the FAILED state with the
+    // given attempts count (simulating the worker having exhausted its
+    // attempts). The mock queue doesn't process jobs, so we drive the
+    // postTarget fixture directly through the mock prisma.
+    async function failedTargetFixture(attempts: number) {
+      await test.request.post('/api/connections/discord')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ webhookUrl: 'https://discord.com/api/webhooks/123/abc' });
+      const publishRes = await test.request.post(`/api/postcards/${postCardId}/publish`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ platforms: [{ platform: 'DISCORD' }], requestId: `retry-${attempts}-${Date.now()}` });
+      const targetId = publishRes.body.post.targets[0].id;
+      const postId = publishRes.body.post.id;
+      await test.prisma.postTarget.update({
+        where: { id: targetId },
+        data: { status: 'FAILED', attempts, error: 'boom', errorClass: 'NETWORK' },
+      });
+      return { postId, targetId };
+    }
+
+    it('retries after the 3 automatic attempts were exhausted — resets attempts, fresh job (the 12/10 user request)', async () => {
+      // The original behaviour: attempts=3 → 409 "max attempts reached", and
+      // the only recourse was creating a new post. Now: a fresh 3-attempt
+      // cycle is granted, attempts reset to 0, and the job is re-enqueued.
+      const { postId, targetId } = await failedTargetFixture(3);
+      const res = await test.request.post(`/api/posts/${postId}/targets/${targetId}/retry`)
+        .set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('QUEUED');
+
+      // The re-enqueued job got a full fresh attempts cycle
+      const retryJob = test.queue._jobs.at(-1);
+      expect(retryJob?.options?.attempts).toBe(3);
+      expect(retryJob?.data?.postTargetId).toBe(targetId);
+
+      // The stored attempts were reset so the next cycle counts from 0
+      const updated = await test.request.get(`/api/posts/${postId}`)
+        .set('Authorization', `Bearer ${token}`);
+      const target = updated.body.post.targets.find((t: { id: string }) => t.id === targetId);
+      expect(target.attempts).toBe(0);
+      expect(target.status).toBe('QUEUED');
+      expect(target.error).toBeNull();
+    });
+
+    it('returns 409 at the total cap of 9 attempts (3 full cycles) — no infinite retry', async () => {
+      const { postId, targetId } = await failedTargetFixture(9);
+      const res = await test.request.post(`/api/posts/${postId}/targets/${targetId}/retry`)
+        .set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toMatch(/9/);
+    });
   });
 });

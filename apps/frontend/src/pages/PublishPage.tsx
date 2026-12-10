@@ -513,7 +513,14 @@ export function PublishPage() {
  </span>
  <div>
  <p className="font-medium text-white">{platformName(target.platform)}</p>
- <p className={`text-xs ${cfg.color}`}>{cfg.label}</p>
+ <p className={`text-xs ${cfg.color}`}>
+ {cfg.label}
+ {typeof target.attempts === 'number' && target.attempts > 0 && (
+ <span className="text-muted-foreground" title="Total attempts across all retries">
+ {' '}· {target.attempts} attempt{target.attempts === 1 ? '' : 's'}
+ </span>
+ )}
+ </p>
  </div>
  </div>
  <div className="flex items-center gap-3">

@@ -257,10 +257,20 @@ export class PublishService {
   }
 
   /**
-   * Retry a FAILED target. Re-enqueues the BullMQ job (with reset attempts).
+   * Retry a FAILED target. Re-enqueues the BullMQ job with a FRESH 3-attempt
+   * cycle.
    *
    * Per FR-013: "Retry a FAILED target only: re-enqueue that single target;
-   * attempts ≤3 total; auth-class errors → hint 'reconnect platform'."
+   * auth-class errors → hint 'reconnect platform'."
+   *
+   * Retry-after-exhaustion (the 12/10 user request): the original code
+   * hard-blocked at attempts >= 3 with a 409, which made the Retry button
+   * dead once the 3 automatic attempts burned — the only recourse was
+   * creating a whole new post. Now a manual retry starts a NEW 3-attempt
+   * cycle, capped at a total of 9 attempts (3 full cycles) so a genuinely
+   * broken platform cannot be retried forever. The stored attempts count is
+   * reset to 0 before re-enqueue, so the fresh cycle reports/limits itself
+   * exactly like the first one.
    */
   async retry(
     userId: string,
@@ -268,6 +278,7 @@ export class PublishService {
     targetId: string,
     audit: AuditContext = {},
   ): Promise<{ id: string; status: string }> {
+    const MAX_TOTAL_ATTEMPTS = 9; // 3 full cycles of 3 (auto × 2 manual re-runs)
     const post = await this._posts.findById(userId, postId);
     if (!post) {
       throw new ServiceError('NOT_FOUND', `Post ${postId} not found`);
@@ -282,17 +293,21 @@ export class PublishService {
         `Cannot retry target in status ${target.status} (must be FAILED)`,
       );
     }
-    if (target.attempts >= 3) {
+    if ((target.attempts ?? 0) >= MAX_TOTAL_ATTEMPTS) {
       throw new ServiceError(
         'CONFLICT',
-        `Cannot retry — max attempts (3) reached. Reconnect the platform.`,
+        `Cannot retry — max total attempts (${MAX_TOTAL_ATTEMPTS}) reached across all retries. ` +
+          `Reconnect the platform, or create a new post.`,
       );
     }
 
-    // Reset target to QUEUED
+    // Reset target to QUEUED with a fresh attempts count — the new cycle
+    // behaves exactly like the first publish (3 attempts, backoff, the
+    // dedupe-suffix logic in the adapters still sees job-level attempt 0).
     await this._targets.updateStatus(targetId, 'QUEUED', {
       error: null,
       errorClass: null,
+      attempts: 0,
     });
 
     // Re-enqueue
@@ -308,7 +323,7 @@ export class PublishService {
       },
       {
         jobId: `retry-${targetId}-${Date.now()}`, // unique job id for retry
-        attempts: 3 - target.attempts, // remaining attempts only
+        attempts: 3, // fresh full cycle — the DB-level total cap (9) is the real limit
         backoff: { type: 'exponential', delay: 10_000 },
       },
     );
