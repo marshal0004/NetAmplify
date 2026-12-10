@@ -591,6 +591,21 @@ vi.mock('./chromium-binary', () => ({
   findChromiumBinary: () => '/fake/chrome',
 }));
 
+// v14: the API-first path is tested separately (x-gql-client.test.ts +
+// x-cookie.adapter.api-first.test.ts). Here it is stubbed to fail so the
+// 109 DOM-path tests exercise exactly the code they were written for
+// (the DOM flow runs as the fallback).
+vi.mock('./x-gql-client', () => ({
+  postTweetViaGraphQL: async () => {
+    throw new Error('stubbed-out in DOM-path tests: API unavailable');
+  },
+  XApiError: class XApiError extends Error {
+    constructor(public status: number, public bodyText: string, public url: string, public phase: string) {
+      super(`X API ${phase} failed: HTTP ${status}`);
+    }
+  },
+}));
+
 describe('XCookieAdapter', () => {
   let adapter: XCookieAdapter;
 
