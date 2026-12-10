@@ -122,6 +122,13 @@ interface FakePageConfig {
    *  it is created). _navSafeQuery must stay bounded (3 attempts) and let
    *  the error propagate — no infinite retry. */
   navDestroysContextEveryTime?: boolean;
+  /** v13 (the 12/10 16:29 incident): page loads HTTP 200 with the
+   *  session-recognized shell, but X's edge 403s the app JS bundles. The
+   *  browser console records "A bad HTTP response code (403) was received
+   *  when fetching the script." The editor can never render; the adapter
+   *  must classify AUTH (non-retryable, reconnect) — not NETWORK + 3
+   *  futile retries. */
+  scriptBlocked?: boolean;
 }
 
 function buildFakeDom(
@@ -326,6 +333,10 @@ function buildFakePage(cfg: FakePageConfig) {
 
   let requestListener: ((req: any) => void) | null = null;
   let responseListener: ((resp: any) => void) | null = null;
+  // v13: console-error listeners (the adapter's diagnostic capture installs
+  // them at page creation). scriptBlocked replays X's verbatim bundle-403
+  // console errors through them, exactly as captured in the 16:29 incident.
+  let consoleListener: ((msg: any) => void) | null = null;
 
   // Build the DOM once; we mutate editorText + currentUrlRef.url at runtime
   // and the DOM reads them via closures.
@@ -360,6 +371,18 @@ function buildFakePage(cfg: FakePageConfig) {
         // this one (goto is called once per attempt by the retry loop).
         const composeCalls = (page.goto as any).mock?.calls?.filter(([u]: [string]) => String(u).includes('compose')).length ?? 1;
         if (composeCalls >= cfg.composeRecoverOnAttempt) status = 200;
+      }
+      // v13: replay X's verbatim bundle-403 console errors (the 16:29
+      // incident) the moment the navigation "completes" — the adapter's
+      // capture installed its console listener at page creation, before
+      // goto, so it receives these exactly as in production.
+      if (cfg.scriptBlocked && consoleListener) {
+        for (let i = 0; i < 3; i++) {
+          consoleListener({
+            type: () => 'error',
+            text: () => 'A bad HTTP response code (403) was received when fetching the script.',
+          });
+        }
       }
       return { status: () => status };
     }),
@@ -396,7 +419,7 @@ function buildFakePage(cfg: FakePageConfig) {
       // incident signature) or a slow-but-alive page — the exact 30s timeout
       // in production; instant here.
       const editorGone =
-        cfg.deadSession === true || cfg.editorNeverRenders === true || cfg.sidebarSignedInTexts === true;
+        cfg.deadSession === true || cfg.editorNeverRenders === true || cfg.sidebarSignedInTexts === true || cfg.scriptBlocked === true;
       if (editorGone && (selector.includes('tweetTextarea') || selector.includes('textbox'))) {
         throw new Error('timeout: editor never renders');
       }
@@ -422,7 +445,7 @@ function buildFakePage(cfg: FakePageConfig) {
       if (selector.includes('tweetTextarea') || selector.includes('textbox')) {
         // v7: editor never renders (dead session, slow-but-alive page, or
         // the 13:53 shape with no testids).
-        if (cfg.deadSession || cfg.editorNeverRenders || cfg.sidebarSignedInTexts) return null;
+        if (cfg.deadSession || cfg.editorNeverRenders || cfg.sidebarSignedInTexts || cfg.scriptBlocked) return null;
         return { click: async () => {} };
       }
       if (selector.includes('tweetButton')) {
@@ -540,6 +563,7 @@ function buildFakePage(cfg: FakePageConfig) {
     on: vi.fn((event: string, listener: (e: any) => void) => {
       if (event === 'request') requestListener = listener;
       if (event === 'response') responseListener = listener;
+      if (event === 'console') consoleListener = listener;
     }),
     screenshot: vi.fn(async () => {}),
   };
@@ -1136,6 +1160,37 @@ describe('publish() — v7 dead session (HTTP 200 logged-out compose shell)', ()
         // and asks the user to reconnect — instead of 3 futile retries.
         expect(e.errorClass).toBe('AUTH');
         expect(e.message).toMatch(/login wall|dead on X's side|reconnect/i);
+        expect(e.message).not.toMatch(/did not render within 30s/i);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the 12/10 16:29 incident: HTTP 200 + console "403 fetching the script" → AUTH (X denied the app to this session), not NETWORK+retries', async () => {
+    // Live signature (captured with the v12 diagnostics): navigation HTTP 200,
+    // URL stays /compose/post, title "Home / X", session-recognized shell
+    // (Trending in India, Who to follow), testidCount=2, no #react-root —
+    // and 3 console errors: "A bad HTTP response code (403) was received
+    // when fetching the script." X's edge 403s the app JS bundles, so the
+    // React app never boots and the compose editor cannot exist. The old
+    // code burned 3×30s retries on a case that can never succeed on retry.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightV7({ scriptBlocked: true, postButtonEnabled: false });
+      const promise = adapter.publish(VALID_CREDS, { body: 'Hello world' });
+      await expect(promise).rejects.toThrow(PublishError);
+      try {
+        await promise;
+      } catch (e: any) {
+        // The core assertion: AUTH — non-retryable (PublishError.retryable
+        // is only RATE/NETWORK), so the worker stops futile retries and the
+        // message tells the user to refresh the session.
+        expect(e.errorClass).toBe('AUTH');
+        expect((e as any).retryable).toBe(false);
+        expect(e.message).toMatch(/403 on the app's JavaScript bundles|app never booted/i);
+        expect(e.message).toMatch(/Retrying cannot succeed|refreshed/i);
+        expect(e.message).not.toMatch(/a retry has a real chance/i);
         expect(e.message).not.toMatch(/did not render within 30s/i);
       }
     } finally {

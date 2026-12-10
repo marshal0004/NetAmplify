@@ -449,6 +449,33 @@ export class XCookieAdapter implements PlatformAdapter {
                 `(re-capture validates the session is live before accepting it).`,
             );
           }
+          // v13: the "editor did not render" case finally has a verbatim
+          // explanation (captured 12/10 16:29): the page loads HTTP 200 with
+          // the session-recognized shell, but X's edge returns 403 on the app
+          // JavaScript bundles — console records "A bad HTTP response code
+          // (403) was received when fetching the script". The compose editor
+          // is a React component: if the app JS never loads, no selector can
+          // ever appear and NO retry can succeed. This is X refusing the app
+          // to this session (A/B sandbox probes on 12/10 proved the same
+          // browser config gets clean 200s), so the only lever is the
+          // session itself. Classify AUTH: non-retryable, tells the user to
+          // reconnect instead of burning 3 futile 30s attempts.
+          const scriptBlockErrors = (pageErrors || []).filter(
+            (p) => p.includes('403') && p.includes('fetching the script'),
+          );
+          if (scriptBlockErrors.length > 0) {
+            throw new PublishError(
+              'AUTH',
+              `X served the page (HTTP 200) but returned 403 on the app's JavaScript bundles ` +
+                `(${scriptBlockErrors.length} blocked) — the X app never booted, so the compose ` +
+                `editor cannot exist. This is X denying the app to THIS session, not a network issue ` +
+                `and not a timing race. Retrying cannot succeed — the session needs to be refreshed. ` +
+                `Nothing was typed, nothing was attached, no tweet was posted. ` +
+                `Fix: Disconnect the X connection and re-run Auto-Capture. If the block persists on ` +
+                `a fresh session, the account or IP is flagged by X — wait or switch network; and ` +
+                `plan the move to the official X API for reliable posting.`,
+            );
+          }
           throw new PublishError(
             'NETWORK',
             `Tweet text editor did not render on x.com/compose/post within 30s ` +
