@@ -1572,12 +1572,38 @@ export class XCookieAdapter implements PlatformAdapter {
           const alerts = Array.from(document.querySelectorAll('[role="alert"]'))
             .map((a) => (a.textContent || '').trim())
             .filter(Boolean);
+          // v12 diagnostics expansion — the 3:52 PM incident: HTTP 200 on
+          // compose, session ALIVE on /home, yet editorChars=0 with a
+          // home-shell bodyTail. The page renders but the compose dialog
+          // never mounts. These fields decide between the remaining
+          // hypotheses (JS blocked/half-hydrated vs dialog mount race vs
+          // logged-out shell being served the home DOM at the compose URL).
+          const testidCount = document.querySelectorAll('[data-testid]').length;
+          const dialogCount = document.querySelectorAll('[role="dialog"]').length;
+          const reactRootChildren = document.getElementById('react-root')
+            ? document.getElementById('react-root')!.children.length
+            : -1;
+          const scriptCount = document.scripts.length;
+          // Any textbox/contenteditable anywhere (compose may use a non-testid
+          // editor under A-B rollout — probe C-style honesty about the DOM).
+          const anyTextbox = document.querySelector('div[contenteditable="true"], [role="textbox"]');
           return {
             url: window.location.href,
             editorChars: (editor?.textContent || '').length,
             attachmentCount: document.querySelectorAll('[data-testid="attachments"]').length,
             alerts: alerts.slice(0, 3),
             bodyTail: (document.body?.innerText || '').slice(-300),
+            // v12 expansion:
+            testidCount,
+            dialogCount,
+            reactRootChildren,
+            scriptCount,
+            anyTextboxSelector: anyTextbox
+              ? (anyTextbox.getAttribute('data-testid') ||
+                 anyTextbox.getAttribute('aria-label') ||
+                 'unnamed textbox present')
+              : null,
+            title: document.title,
           };
         })
         .catch((): null => null);
