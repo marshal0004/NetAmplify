@@ -20,6 +20,7 @@ import {
   summarizeMediaPipeline,
   UPLOAD_WINDOW_MIN_MS,
   UPLOAD_WINDOW_MAX_MS,
+  headfulUserAgent,
   type MediaUploadEvent,
 } from './x-publish-helpers';
 
@@ -500,5 +501,42 @@ describe('summarizeMediaPipeline', () => {
     expect(s).toContain('+22 more');
     // The 9th event must not appear.
     expect(s).not.toContain('?command=APPEND&i=8');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v12 — headfulUserAgent. Regression: the 12/10 3:07 PM incident (all 3
+// attempts, errorClass=NETWORK, net::ERR_HTTP_RESPONSE_CODE_FAILURE /
+// HTTP 403 "Access to x.com was denied") was caused by the headless
+// Chromium's default UA containing the literal "Headless" token, which
+// x.com's edge hard-blocks. Verified by direct A/B/C probes: HeadlessChrome
+// UA → 403; normal Chrome UA → HTTP 200, same IP, same second.
+// ---------------------------------------------------------------------------
+describe('headfulUserAgent', () => {
+  it('contains the real binary version and never the Headless token (happy: the v12 fix)', () => {
+    const ua = headfulUserAgent('143.0.7499.4');
+    expect(ua).toBe(
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.7499.4 Safari/537.36',
+    );
+    expect(ua).not.toMatch(/Headless/i);
+  });
+
+  it('stays honest about the platform (X11; Linux) — no fake Windows/Win64 claim (edge: TLS mismatch)', () => {
+    const ua = headfulUserAgent('130.0.0.0');
+    expect(ua).toContain('X11; Linux x86_64');
+    expect(ua).not.toContain('Windows');
+    expect(ua).not.toContain('Win64');
+  });
+
+  it('updates with the binary version — never goes stale like the hardcoded Chrome/130 (edge: version drift)', () => {
+    const a = headfulUserAgent('120.0.0.0');
+    const b = headfulUserAgent('145.0.0.0');
+    expect(a).toContain('Chrome/120.0.0.0');
+    expect(b).toContain('Chrome/145.0.0.0');
+    expect(a).not.toBe(b);
+  });
+
+  it('throws TypeError on non-string version (error path)', () => {
+    expect(() => headfulUserAgent(undefined as unknown as string)).toThrow(TypeError);
   });
 });

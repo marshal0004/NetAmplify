@@ -93,6 +93,7 @@ import {
   resolveMediaExtension,
   classifyCreateTweetResponse,
   classifySubmitState,
+  headfulUserAgent,
   MAX_TWEET_LENGTH,
   CREATE_TWEET_RE,
   MEDIA_UPLOAD_RE,
@@ -238,11 +239,15 @@ export class XCookieAdapter implements PlatformAdapter {
       });
 
       const context = await browser.newContext({
-        // v10: NO custom userAgent. The hardcoded Chrome/130 string (2024)
-        // mismatched the real 2026 binary (Chromium 145) — the same
-        // UA/binary mismatch that was removed from the capture service in
-        // v8 is a strong bot signal X's WAF scores. The real binary sends
-        // its own true UA, which matches its TLS/JA3 fingerprint.
+        // v12: the v10 change ("send the binary's true UA") was itself the
+        // regression — a HEADLESS Playwright Chromium announces itself as
+        // "HeadlessChrome/143.0.0.0" (verified by A/B/C probes on 12/10:
+        // x.com's edge returns net::ERR_HTTP_RESPONSE_CODE_FAILURE / 403 for
+        // the HeadlessChrome UA on the same IP+second where a normal Chrome
+        // UA gets HTTP 200). Fix: set an explicit UA built from
+        // browser.version() (the real binary — never stale, no Windows claim,
+        // no "Headless"), which the same probe verified gets HTTP 200.
+        userAgent: headfulUserAgent(browser.version()),
         viewport: { width: 1366, height: 768 },
         locale: 'en-US',
       });

@@ -37,6 +37,39 @@
 /** X's hard tweet length cap. */
 export const MAX_TWEET_LENGTH = 280;
 
+/**
+ * v12 — build a user-agent that x.com's edge will serve, from the REAL
+ * running binary version.
+ *
+ * The 12/10 3:07 PM incident (all 3 attempts, errorClass=NETWORK,
+ * net::ERR_HTTP_RESPONSE_CODE_FAILURE, chrome-error://chromewebdata/,
+ * "Access to x.com was denied — HTTP ERROR 403") was verified by direct
+ * A/B/C probes to be caused by v10's "send the binary's true UA" change:
+ * a HEADLESS Playwright Chromium self-reports as
+ * "Mozilla/5.0 (X11; Linux x86_64) ... HeadlessChrome/143.0.0.0 ..." —
+ * the literal "Headless" token in the UA string — and x.com's edge
+ * hard-blocks that UA with 403 on the very same IP + second where a
+ * normal Chrome UA gets HTTP 200 (probe A vs B).
+ *
+ * The fix follows probe C: keep the platform honest (X11; Linux x86_64 —
+ * matches the sandbox TLS/ClientHello far better than a fake Windows claim,
+ * which v3-v9 used and X tolerated) and build the version from
+ * browser.version() — the real binary — so the UA never goes stale the way
+ * the hardcoded Chrome/130 string did.
+ */
+export function headfulUserAgent(binaryVersion: string): string {
+  if (typeof binaryVersion !== 'string' || binaryVersion.length === 0) {
+    throw new TypeError(
+      `headfulUserAgent: binaryVersion must be a non-empty string (got ${String(binaryVersion)}). ` +
+        'Pass browser.version() from the launched Chromium.',
+    );
+  }
+  return (
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 ' +
+    `(KHTML, like Gecko) Chrome/${binaryVersion} Safari/537.36`
+  );
+}
+
 /** URL pattern for X's GraphQL tweet-creation endpoints. X has renamed this
  *  endpoint over time: `CreateTweet` (original), `CreateNote` (notes), and
  *  `CreatePost` (current 2025+ naming). Match all three so a rename does not

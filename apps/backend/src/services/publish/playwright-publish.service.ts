@@ -17,6 +17,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { execSync } from 'child_process';
+import { headfulUserAgent } from '@netamplify/nestjs-libraries/platforms/x/x-publish-helpers';
 
 /**
  * Find an available Chromium binary on the system.
@@ -245,10 +246,12 @@ export class PlaywrightPublishService {
       });
 
       const context = await browser.newContext({
-        // v10: NO custom userAgent — the hardcoded Chrome/130 string
-        // mismatched the real binary and is a bot signal (same fix as the
-        // XCookieAdapter + the capture service's v8 note). The real binary
-        // sends its true UA, matching its TLS fingerprint.
+        // v12: v10's "no custom userAgent" made this headless Chromium send
+        // "HeadlessChrome/..." in the UA, which x.com's edge hard-blocks with
+        // 403 (verified 12/10 by A/B/C probes — same IP, same second). Set an
+        // explicit UA built from the real binary version instead. Same fix
+        // as XCookieAdapter v12.
+        userAgent: headfulUserAgent(browser.version()),
         viewport: { width: 1366, height: 768 },
       });
 

@@ -552,6 +552,9 @@ function buildFakePage(cfg: FakePageConfig) {
   const browser: any = {
     newContext: vi.fn(async () => context),
     close: vi.fn(async () => {}),
+    // v12: the adapter builds the context UA from browser.version() (the
+    // real binary). Mirrors the real Playwright Browser surface.
+    version: vi.fn(() => '143.0.7499.4'),
   };
   const chromium: any = {
     launch: vi.fn(async () => browser),
@@ -1288,6 +1291,56 @@ describe('publish() — v11 transient navigation ("Execution context was destroy
         expect(e.errorClass).toBe('NETWORK');
         expect(e.message).toMatch(/Execution context was destroyed/i);
       }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // v12 — the 12/10 3:07 PM incident (the current live failure). All 3
+  // attempts failed with errorClass=NETWORK, net::ERR_HTTP_RESPONSE_CODE_FAILURE,
+  // final URL chrome-error://chromewebdata/, body "Access to x.com was denied
+  // — HTTP ERROR 403". Verified by direct A/B/C probes against real x.com:
+  // the headless Chromium's default UA ("...HeadlessChrome/143.0.0.0...")
+  // gets hard-blocked by x.com's edge (403) while a normal Chrome UA gets
+  // HTTP 200 on the same IP, same second. v10 removed the UA override
+  // ("send the binary's true UA") — which exposed the Headless token.
+  // v12: the context MUST be created with an explicit headful UA built from
+  // browser.version().
+  // -------------------------------------------------------------------------
+  it('v12: newContext receives an explicit headful UA (no "Headless" token) built from browser.version()', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const fake = mockPlaywrightV11({
+        editorText: 'Hello world',
+        postButtonEnabled: true,
+        createTweetStatus: 200,
+        createTweetBody: JSON.stringify({
+          data: {
+            create_tweet: {
+              tweet_results: {
+                result: {
+                  // rest_id must be 10+ digits — classifyCreateTweetResponse
+                  // matches /"rest_id":"(\d{10,})"/ (a real X tweet id length).
+                  rest_id: '2095926963194253312',
+                  core: { user_results: { result: { legacy: { screen_name: 'me' } } } },
+                },
+              },
+            },
+          },
+        }),
+      });
+      await adapter.publish(VALID_CREDS, { body: 'Hello world' });
+
+      // The regression: before v12, newContext was called with NO userAgent
+      // option at all — the headless binary then sent HeadlessChrome/... and
+      // x.com's edge 403'd the navigation.
+      expect(fake.browser.newContext).toHaveBeenCalledTimes(1);
+      const ctxOpts = fake.browser.newContext.mock.calls[0][0] as { userAgent?: string };
+      expect(ctxOpts.userAgent).toBeTruthy();
+      expect(ctxOpts.userAgent).not.toMatch(/Headless/i);
+      expect(ctxOpts.userAgent).toContain('Chrome/143.0.7499.4'); // from browser.version()
+      expect(ctxOpts.userAgent).toContain('X11; Linux x86_64'); // honest platform
     } finally {
       vi.useRealTimers();
     }
