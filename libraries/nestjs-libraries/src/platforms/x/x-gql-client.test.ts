@@ -191,14 +191,15 @@ describe('XCookieAdapter.publish — v14 API-first wiring', () => {
     }
   });
 
-  it('API failure → falls back to the DOM publish path (browser launched, existing machinery runs)', async () => {
+  it('API failure (non-auth, e.g. 5xx) → falls back to the DOM publish path (browser launched, existing machinery runs)', async () => {
     vi.resetModules();
     // Reuse the DOM-path fake from the main test file by importing its mock
     // style: minimal fake that lets publish() reach the editor step.
     let browserLaunched = false;
     vi.doMock('./x-gql-client', () => ({
       postTweetViaGraphQL: async () => {
-        throw new XApiErrorLike(403, '{"errors":[{"code":37}]}');
+        // 502 — a transient edge error, NOT an auth verdict: must fall back.
+        throw new XApiErrorLike(502, '<html>Bad Gateway</html>');
       },
       XApiError: XApiErrorLike,
     }));
@@ -222,6 +223,48 @@ describe('XCookieAdapter.publish — v14 API-first wiring', () => {
         adapter.publish({ authToken: 'a', ct0: 'c' } as any, { body: 'Hello' } as any),
       ).rejects.toThrow(/Playwright is not installed/);
       expect(browserLaunched).toBe(true);
+    } finally {
+      vi.doUnmock('./x-gql-client');
+      vi.doUnmock('playwright');
+    }
+  });
+
+  it('API 401/403 → fast-fail AUTH with X\'s verbatim body; NO browser run, NO DOM fallback', async () => {
+    vi.resetModules();
+    let browserLaunched = false;
+    vi.doMock('./x-gql-client', () => ({
+      postTweetViaGraphQL: async () => {
+        // 403 — X's verdict on the session cookies themselves. Same cookies
+        // drive the DOM path, so a browser run could only rediscover this.
+        throw new XApiErrorLike(403, '{"errors":[{"code":37,"message":"Your account could not be authenticated"}]}');
+      },
+      XApiError: XApiErrorLike,
+    }));
+    class XApiErrorLike extends Error {
+      constructor(public status: number, public bodyText: string) {
+        super(`X API CreateTweet failed: HTTP ${status} — verbatim body: ${bodyText}`);
+      }
+    }
+    vi.doMock('playwright', () => {
+      browserLaunched = true;
+      throw new Error('dom path must NOT run on an API auth verdict');
+    });
+    try {
+      const { XCookieAdapter: A } = await import('./x-cookie.adapter');
+      const { PublishError: PE2 } = await import('../adapter.interface');
+      const adapter = new A();
+      const rejection = adapter.publish(
+        { authToken: 'a', ct0: 'c' } as any,
+        { body: 'Hello' } as any,
+      );
+      // The error must be a PublishError of class AUTH carrying the HTTP
+      // status and X's body text — that text is what the worker writes into
+      // the PostTarget error column and the reconnect banner shows.
+      await expect(rejection).rejects.toThrow(
+        /HTTP 403.*Your account could not be authenticated/s,
+      );
+      await expect(rejection).rejects.toBeInstanceOf(PE2);
+      expect(browserLaunched).toBe(false);
     } finally {
       vi.doUnmock('./x-gql-client');
       vi.doUnmock('playwright');

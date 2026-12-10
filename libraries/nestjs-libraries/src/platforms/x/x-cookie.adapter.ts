@@ -239,9 +239,21 @@ export class XCookieAdapter implements PlatformAdapter {
         // resolved promise as success).
         return { id: result.tweetId, url: result.url };
       } catch (apiErr) {
-        // Session dead on the API door too → the DOM path cannot be alive
-        // either (same cookies); failing fast here saves a 30s+ browser
-        // run just to rediscover it. XApiError carries X's verbatim body.
+        // A 401/403 on the API door means the session cookies themselves are
+        // dead — the DOM path uses the SAME cookies, so a 30s browser run can
+        // only rediscover this. Fail AUTH immediately with X's verbatim body
+        // so the DB error column + the reconnect banner show the REAL reason,
+        // not a generic "session expired" guess from a DOM timeout.
+        // (twikit-class clients: 401 = logged out, 403 = session flagged by X.)
+        if (apiErr instanceof XApiError && (apiErr.status === 401 || apiErr.status === 403)) {
+          throw new PublishError(
+            'AUTH',
+            `X rejected the session cookies (HTTP ${apiErr.status} on the GraphQL CreateTweet call): ` +
+              `${apiErr.message}`,
+          );
+        }
+        // Any other API failure (network blip, 5xx, parse surprise): fall
+        // back to the DOM path — worst case is exactly today's behavior.
         this._logger.warn(
           `X API-first path failed (${apiErr instanceof XApiError ? `HTTP ${apiErr.status}: ${apiErr.message}` : String(apiErr)}) — falling back to the DOM publish path`,
         );
