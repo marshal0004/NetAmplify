@@ -398,7 +398,22 @@ export class TwitterCaptureService {
               if (href) {
                 // href is like "/neerajrawatdev" — strip the leading /
                 const candidate = href.replace(/^\//, '').split('/')[0];
-                if (candidate && !candidate.includes('?') && candidate.length > 0) {
+                // Known non-profile first-path segments (nav, explore, home,
+                // search, i, settings…) — a loose selector (the second one)
+                // can match ANY /<something> link; without this guard the
+                // captured "username" was e.g. "home" or "i".
+                const RESERVED = new Set([
+                  'home', 'explore', 'notifications', 'messages', 'i', 'settings',
+                  'search', 'compose', 'intent', 'login', 'signup', 'share',
+                  'hashtag', 'topics', 'communities', 'bookmarks', 'profile',
+                  'connect', 'lists',
+                ]);
+                if (
+                  candidate &&
+                  !candidate.includes('?') &&
+                  candidate.length > 0 &&
+                  !RESERVED.has(candidate.toLowerCase())
+                ) {
                   username = candidate;
                   this._logger.log(`✓ Username captured from ${selector}: @${username}`);
                   break;

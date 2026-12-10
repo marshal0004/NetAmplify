@@ -58,6 +58,69 @@ describe('xFormatter', () => {
     const result = formatForPlatform('TWITTER', SAMPLE_POST_CARD, null, {});
     expect(result.title).toBe('');
   });
+
+  // The 11:04 PM 12/10 incident: the web composer's TipTap editor stores
+  // description as HTML (`<p dir="auto">testing4</p>`) and the tweet went out
+  // with the literal tags visible on X. All text fields must be HTML-stripped
+  // to plain text before they enter the tweet body.
+  it('strips HTML from description — no literal tags in the tweet body', () => {
+    const result = formatForPlatform(
+      'TWITTER',
+      {
+        ...SAMPLE_POST_CARD,
+        title: '<p dir="auto">ddsd</p>',
+        description: '<p dir="auto">testing4</p>',
+      },
+      null,
+      {},
+    );
+    expect(result.body).not.toContain('<p');
+    expect(result.body).not.toContain('dir=');
+    expect(result.body).toContain('ddsd');
+    expect(result.body).toContain('testing4');
+  });
+
+  // The same incident's second bug: an attached image never made it into the
+  // tweet — the composer saves attachments as mediaUrls[], but the X
+  // formatter never surfaced them into options, so the adapter saw no media
+  // and the tweet went out text-only.
+  it('carries the first attachment from mediaUrls into options (image case)', () => {
+    const result = formatForPlatform(
+      'TWITTER',
+      {
+        ...SAMPLE_POST_CARD,
+        mediaUrls: ['/uploads/2026/12/cat.png'],
+      },
+      null,
+      {},
+    );
+    expect((result.options as Record<string, unknown>).imageUrl).toBe('/uploads/2026/12/cat.png');
+  });
+
+  it('prefers videoUrl when the first attachment is a video', () => {
+    const result = formatForPlatform(
+      'TWITTER',
+      {
+        ...SAMPLE_POST_CARD,
+        mediaUrls: ['/uploads/2026/12/demo.mp4'],
+      },
+      null,
+      {},
+    );
+    const opts = result.options as Record<string, unknown>;
+    expect(opts.videoUrl).toBe('/uploads/2026/12/demo.mp4');
+    expect(opts.imageUrl).toBeUndefined();
+  });
+
+  it('an explicit UI override still beats the postcard media (merge order)', () => {
+    const result = formatForPlatform(
+      'TWITTER',
+      { ...SAMPLE_POST_CARD, mediaUrls: ['/uploads/a.png'] },
+      null,
+      { imageUrl: '/uploads/override.png' },
+    );
+    expect((result.options as Record<string, unknown>).imageUrl).toBe('/uploads/override.png');
+  });
 });
 
 describe('linkedinFormatter', () => {

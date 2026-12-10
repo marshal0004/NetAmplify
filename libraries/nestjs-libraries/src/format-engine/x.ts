@@ -12,10 +12,23 @@
 import type { Formatter, FormatEnginePostCard, FormatEngineProfile, FormatEngineOptions, FormattedPost } from './types';
 import { toHashtags, truncateWithEllipsis } from './truncation';
 import { PLATFORM_CONFIG } from '../platforms/config';
+import { stripHtmlValidation } from '@netamplify/helpers/utils/strip.html.validation';
 
 const X_LIMIT = PLATFORM_CONFIG.TWITTER.charLimit; // 280
 const X_URL_LENGTH = 23; // t.co wrap length per Twitter docs
 const X_HASHTAG_PREFIX = '#';
+
+/**
+ * X is a plain-text platform — any HTML in the source fields (the web
+ * composer's TipTap editor stores description as HTML like
+ * `<p dir="auto">testing4</p>`) would otherwise be tweeted LITERALLY as
+ * visible tags. Every text field that goes into a tweet body is
+ * HTML-stripped to plain text here. Defense at the formatter layer, not
+ * the UI layer: any producer (web composer, public API, PWA bot) that
+ * stores HTML gets the same protection.
+ */
+const toPlainText = (s: string | undefined | null): string =>
+  s ? stripHtmlValidation('none', s, false, true).replace(/\s+/g, ' ').trim() : '';
 
 export const xFormatter: Formatter = (
   postCard: FormatEnginePostCard,
@@ -41,8 +54,12 @@ export const xFormatter: Formatter = (
       body: truncateWithEllipsis('', X_LIMIT),
       url,
       hashtags: [],
-      // Merge PostCard imageUrl (default) with per-platform overrides.
       options: {
+        ...(postCard.mediaUrls && postCard.mediaUrls.length > 0
+          ? (/\.mp4($|\?)|\.mov($|\?)|\.webm($|\?)/i.test(postCard.mediaUrls[0])
+              ? { videoUrl: postCard.mediaUrls[0] }
+              : { imageUrl: postCard.mediaUrls[0] })
+          : {}),
         ...(postCard.imageUrl ? { imageUrl: postCard.imageUrl } : {}),
         ...options,
       },
@@ -53,7 +70,10 @@ export const xFormatter: Formatter = (
 
   // Available for title + body
   const available = X_LIMIT - reserved;
-  const titleBody = `${postCard.title}\n${postCard.summary}\n${postCard.description}`.trim();
+  // All text fields are HTML-stripped (see toPlainText): the web composer
+  // stores description as TipTap HTML; X is plain-text and would otherwise
+  // show literal <p dir="auto">…</p> tags in the tweet.
+  const titleBody = `${toPlainText(postCard.title)}\n${toPlainText(postCard.summary)}\n${toPlainText(postCard.description)}`.trim();
   const truncatedBody = truncateWithEllipsis(titleBody, available);
 
   return {
@@ -65,6 +85,24 @@ export const xFormatter: Formatter = (
     // from the publish request (overrides). Previously this REPLACED options
     // with only { imageUrl }, dropping every UI-sent override.
     options: {
+      // BUG FIX (missing attached image on X): the web composer saves
+      // attachments as mediaUrls[] (array) with imageUrl = mediaUrls[0] —
+      // but the publish worker's FormatEnginePostCard for NEW cards carries
+      // only imageUrl when the first attachment IS the image; for legacy
+      // cards mediaUrls may hold the ONLY copy. Previously this formatter
+      // never looked at mediaUrls, so an attachment whose imageUrl was not
+      // set (or was a video) never reached the adapter — the tweet went out
+      // text-only. Surface the FIRST usable attachment as the adapter's
+      // imageUrl/videoUrl so the API-first path uploads it with the tweet.
+      ...(postCard.mediaUrls && postCard.mediaUrls.length > 0
+        ? {
+            // First entry that looks like a video takes videoUrl (adapter
+            // prefers video); otherwise the first image becomes imageUrl.
+            ...(/\.mp4($|\?)|\.mov($|\?)|\.webm($|\?)/i.test(postCard.mediaUrls[0])
+              ? { videoUrl: postCard.mediaUrls[0] }
+              : { imageUrl: postCard.mediaUrls[0] }),
+          }
+        : {}),
       ...(postCard.imageUrl ? { imageUrl: postCard.imageUrl } : {}),
       ...options,
     },

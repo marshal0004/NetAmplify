@@ -115,6 +115,10 @@ export interface XCookieCredentials extends AdapterCredentials {
 /** Internal options read from FormattedPost.options. */
 interface XPublishOptions {
   imageUrl?: string;
+  /** Video attachment (the X format-engine surfaces it when the first
+   *  mediaUrls entry is a video; previously a video attachment could never
+   *  reach the adapter because only imageUrl was ever set). */
+  videoUrl?: string;
   /** Retry attempt number injected by the worker (0 = first try). */
   __xAttempt?: number;
 }
@@ -570,7 +574,10 @@ export class XCookieAdapter implements PlatformAdapter {
       }
 
       // --- Attach media (if provided) ---
-      const mediaUrl = opts.imageUrl;
+      // opts.videoUrl first (video wins on X — a video entry in the first
+      // mediaUrl slot was previously dropped here because this block only
+      // ever read opts.imageUrl), then opts.imageUrl.
+      const mediaUrl = opts.videoUrl || opts.imageUrl;
       let imageAttached = false;
       // Hoisted to publish() scope: the confirmation poll (below) needs the
       // byte size for its size-aware stall window and the pipeline events for
