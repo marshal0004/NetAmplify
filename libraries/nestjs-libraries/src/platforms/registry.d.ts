@@ -1,0 +1,31 @@
+import type { PlatformAdapter } from './adapter.interface';
+import type { Platform } from '@prisma/client';
+import { LinkedInAdapter } from './linkedin/linkedin.adapter';
+import { DiscordAdapter } from './discord/discord.adapter';
+import { DevtoAdapter } from './devto/devto.adapter';
+import { TelegramAdapter } from './telegram/telegram.adapter';
+import { BlueskyAdapter } from './bluesky/bluesky.adapter';
+import { XCookieAdapter } from './x/x-cookie.adapter';
+import { FacebookAdapter } from './facebook/facebook.adapter';
+import { InstagramAdapter } from './instagram/instagram.adapter';
+import { YouTubeAdapter } from './youtube/youtube.adapter';
+import { ThreadsAdapter } from './threads/threads.adapter';
+export declare class AdapterRegistry {
+    private readonly _linkedin;
+    private readonly _discord;
+    private readonly _devto;
+    private readonly _telegram;
+    private readonly _bluesky;
+    private readonly _xCookie;
+    private readonly _facebook;
+    private readonly _instagram;
+    private readonly _youtube;
+    private readonly _threads;
+    private readonly adapters;
+    constructor(_linkedin: LinkedInAdapter, _discord: DiscordAdapter, _devto: DevtoAdapter, _telegram: TelegramAdapter, _bluesky: BlueskyAdapter, _xCookie: XCookieAdapter, _facebook: FacebookAdapter, _instagram: InstagramAdapter, _youtube: YouTubeAdapter, _threads: ThreadsAdapter);
+    get(platform: Platform): PlatformAdapter;
+    all(): PlatformAdapter[];
+    map(): Map<Platform, PlatformAdapter>;
+    configured(platform: Platform): boolean;
+    requireConfigured(platform: Platform): PlatformAdapter;
+}

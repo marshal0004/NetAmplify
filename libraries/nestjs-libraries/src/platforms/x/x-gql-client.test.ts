@@ -182,7 +182,8 @@ describe('XCookieAdapter.publish — v14 API-first wiring', () => {
         { authToken: 'a', ct0: 'c' } as any,
         { body: 'Hello', options: {} } as any,
       );
-      expect(res.ok).toBe(true);
+      expect(res.ok).toBeUndefined(); // PublishResult has no ok field
+      expect(res.id).toBe('1');
       expect(res.url).toBe('https://x.com/u/status/1');
     } finally {
       vi.doUnmock('./x-gql-client');

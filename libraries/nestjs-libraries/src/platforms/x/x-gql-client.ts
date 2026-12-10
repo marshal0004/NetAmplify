@@ -239,10 +239,6 @@ export function generateTransactionId(
   return Buffer.from(out).toString('base64').replace(/=+$/, '');
 }
 
-// Node crypto — imported lazily so the module stays testable in vitest with
-// a stubbed environment.
-import * as crypto from 'crypto';
-
 /**
  * Post a tweet through the private GraphQL API. Throws XApiError (verbatim
  * body) on any non-2xx. The caller (adapter) decides fallback vs. rethrow.
@@ -296,7 +292,7 @@ export async function postTweetViaGraphQL(
       tweet_text: tweetText,
       dark_request: false,
       media: { media_entities: mediaEntities, possibly_sensitive: false },
-      semantic_annotation_ids: [],
+      semantic_annotation_ids: [] as string[],
     },
     queryId: CREATE_TWEET_QUERY_ID,
     features: CREATE_TWEET_FEATURES,

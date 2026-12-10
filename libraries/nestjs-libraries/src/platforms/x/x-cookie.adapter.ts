@@ -234,7 +234,10 @@ export class XCookieAdapter implements PlatformAdapter {
         this._logger.log(
           `X API publish succeeded on the API-first path — tweet ${result.tweetId} (${result.url}); no browser was launched`,
         );
-        return { ok: true, platform: 'TWITTER_COOKIE', url: result.url };
+        // PublishResult contract: { id, url } — same shape as the DOM path's
+        // success returns (no ok/platform fields; the caller treats a
+        // resolved promise as success).
+        return { id: result.tweetId, url: result.url };
       } catch (apiErr) {
         // Session dead on the API door too → the DOM path cannot be alive
         // either (same cookies); failing fast here saves a 30s+ browser
@@ -1477,7 +1480,7 @@ export class XCookieAdapter implements PlatformAdapter {
         this._logger.warn(
           `_navSafeQuery(${selector}) hit a transient navigation on attempt ${i}/${attempts} — retrying in 750ms`,
         );
-        await page.waitForTimeout(750).catch(() => undefined);
+        await page.waitForTimeout(750).catch((): undefined => undefined);
       }
     }
     // Unreachable: the loop returns or throws.

@@ -369,7 +369,7 @@ export class PlaywrightPublishService {
             }
             return null;
           })
-          .catch(() => null);
+          .catch((): null => null);
       }
       if (!postButton) {
         const html = await page.evaluate(() => document.body?.innerText?.substring(0, 300) || '');
