@@ -43,6 +43,10 @@ interface FakeNode {
   children: FakeNode[];
   parent?: FakeNode;
   querySelector?: (sel: string) => FakeNode | null;
+  querySelectorAll?: (sel: string) => FakeNode[];
+  getBoundingClientRect?: () => { width: number; height: number };
+  dispatchEvent?: (e: unknown) => boolean;
+  click?: () => void;
 }
 
 function makeNode(opts: Partial<FakeNode> = {}): FakeNode {
@@ -91,14 +95,21 @@ interface FakePageConfig {
   composeRecoverOnAttempt?: number;
   // --- v7 dead-session config ---
   /** Simulates the 12/10 09:54 incident: HTTP 200 on /compose/post but the
-   *  page is X's LOGGED-OUT shell — editor never renders (waitForSelector
-   *  times out), no login redirect, no signed-in nav markers, logged-out
-   *  sidebar body. The adapter's session probe must classify AUTH. */
+   *  page is X's LOGGED-OUT shell. v10: AUTH now requires the session
+   *  classifier to see an actual login wall on x.com/home (login form /
+   *  sign-in CTA) — the page config supplies those when this is set. */
   deadSession?: boolean;
   /** Editor times out like deadSession, BUT signed-in nav markers are
    *  present (session alive, page merely slow/hydrating). The probe must
    *  keep the classification NETWORK — the guard against a false AUTH. */
   editorNeverRenders?: boolean;
+  /** v10 (the 12/10 13:53 incident shape): the compose page body carries
+   *  the SIGNED-IN sidebar texts (Trending, "Who to follow", compose modal
+   *  frame "Create post / Drafts / Post") but NO login form and no testids
+   *  (X stopped serving them). The old v7 probe convicted this as loggedOut
+   *  via whoToFollow/createPostCta; v10 must classify NETWORK (no login
+   *  wall, ambiguous → retry), NOT AUTH. */
+  sidebarSignedInTexts?: boolean;
 }
 
 function buildFakeDom(
@@ -154,23 +165,50 @@ function buildFakeDom(
   } else if (cfg.editorNeverRenders) {
     // Slow-but-alive page: no editor yet, no logged-out markers either.
     bodyParts.push('X · Trending ... (hydrating)');
+  } else if (cfg.sidebarSignedInTexts) {
+    // The 13:53 bodyTail: Trending + Who to follow + compose modal frame —
+    // all signed-in UI, but NO login form/CTA.
+    bodyParts.push(
+      'KhanSir Business & finance · Trending #NBFCStockInFocus Show more Who to follow Saharanpur Police @saharanpurpol Follow Asim Arun @asim_arun Follow Terms · Privacy · Cookies · Accessibility · Ads Info · More © 2026 X Corp. Create post Drafts Post',
+    );
   }
   const bodyInnerText = bodyParts.join('\n');
 
   // querySelector implementation.
   function querySelector(sel: string): FakeNode | null {
     const s = sel.trim();
-    // v7 session probe: signed-in markers. Present when the session is
-    // alive (editorNeverRenders keeps them while hiding only the editor;
-    // deadSession hides them too).
-    const hideSignedIn = cfg.deadSession === true;
+    // v7 session probe / v10 classifier: signed-in markers. Present when the
+    // session is alive (editorNeverRenders keeps them while hiding only the
+    // editor; deadSession hides them too; the 13:53 shape hides them as well
+    // — X stopped serving the testids on that rollout).
+    const hideSignedIn =
+      cfg.deadSession === true || cfg.sidebarSignedInTexts === true;
     if (s.includes('AppTabBar_Profile_Link') || s.includes('SideNav_AccountSwitcher_Button')) {
       return hideSignedIn ? null : makeNode({ textContent: '', href: '/me' });
     }
     if (s.includes('data-loggedin')) {
       return hideSignedIn ? null : makeNode({ textContent: '' });
     }
-    const editorGone = cfg.deadSession === true || cfg.editorNeverRenders === true;
+    // v10 classifier: login-wall inputs. The login form appears when the
+    // session is dead (what X actually shows on /home for a dead session).
+    if (s.includes('autocomplete="username"') || s.includes('input[name="text"]')) {
+      return cfg.deadSession === true ? makeNode({ textContent: '' }) : null;
+    }
+    if (s.includes('form input')) {
+      return cfg.deadSession === true ? makeNode({ textContent: '' }) : null;
+    }
+    // v10 findPostButtonHandle / submitTweet fallbacks: the compose dialog.
+    if (s === '[role="dialog"]' || s.includes('role="dialog"')) {
+      // Only present on the compose page.
+      if (currentUrlRef.url.includes('compose')) {
+        return makeNode({ textContent: '', children: [editorEl, postBtn] });
+      }
+      return null;
+    }
+    if (s === 'body' || s === 'document.body') {
+      return makeNode({ textContent: '', children: [editorEl, postBtn] });
+    }
+    const editorGone = cfg.deadSession === true || cfg.editorNeverRenders === true || cfg.sidebarSignedInTexts === true;
     if (s.includes('tweetTextarea_0') || s.includes('textbox')) {
       // v7: the compose editor never renders (dead session, or a slow page
       // with a live session).
@@ -213,6 +251,10 @@ function buildFakeDom(
     querySelector,
     querySelectorAll,
     body: { innerText: bodyInnerText },
+    // v10 classifier: title. A signed-in /home renders "Home / X"; the
+    // 13:53 case (session alive, no testids) still gets the signed-in
+    // title; a dead session gets the login wall (title + login form).
+    title: cfg.deadSession === true ? "X. It's what's happening" : 'Home / X',
   };
   const fakeWindow = {
     get location() {
@@ -341,15 +383,17 @@ function buildFakePage(cfg: FakePageConfig) {
       // v7: the editor selector never appears for a dead session (the
       // incident signature) or a slow-but-alive page — the exact 30s timeout
       // in production; instant here.
-      const editorGone = cfg.deadSession === true || cfg.editorNeverRenders === true;
+      const editorGone =
+        cfg.deadSession === true || cfg.editorNeverRenders === true || cfg.sidebarSignedInTexts === true;
       if (editorGone && (selector.includes('tweetTextarea') || selector.includes('textbox'))) {
         throw new Error('timeout: editor never renders');
       }
     }),
     $: vi.fn(async (selector: string) => {
       if (selector.includes('tweetTextarea') || selector.includes('textbox')) {
-        // v7: editor never renders (dead session, or slow-but-alive page).
-        if (cfg.deadSession || cfg.editorNeverRenders) return null;
+        // v7: editor never renders (dead session, slow-but-alive page, or
+        // the 13:53 shape with no testids).
+        if (cfg.deadSession || cfg.editorNeverRenders || cfg.sidebarSignedInTexts) return null;
         return { click: async () => {} };
       }
       if (selector.includes('tweetButton')) {
@@ -1040,25 +1084,56 @@ describe('publish() — v7 dead session (HTTP 200 logged-out compose shell)', ()
     return fake;
   }
 
-  it('the 12/10 09:54 incident signature: 200 + no editor + logged-out markers → AUTH, not NETWORK', async () => {
+  it('the 12/10 09:54 incident signature: 200 + no editor + login wall on /home → AUTH, not NETWORK', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       mockPlaywrightV7({
         deadSession: true,
         postButtonEnabled: false,
         // HTTP 200 (the default) + URL stays /compose/post — exactly the
-        // incident: v6's login-redirect check and 4xx check both pass.
+        // incident: v6's login-redirect check and 4xx check both pass. v10:
+        // the classifier then navigates to /home and finds the login wall
+        // (login form input + logged-out title).
       });
       const promise = adapter.publish(VALID_CREDS, { body: 'Hello world' });
       await expect(promise).rejects.toThrow(PublishError);
       try {
         await promise;
       } catch (e: any) {
-        // The core v7 assertion: AUTH, so the worker revokes the connection
+        // The core assertion: AUTH, so the worker revokes the connection
         // and asks the user to reconnect — instead of 3 futile retries.
         expect(e.errorClass).toBe('AUTH');
-        expect(e.message).toMatch(/LOGGED OUT|dead on X's side|reconnect/i);
+        expect(e.message).toMatch(/login wall|dead on X's side|reconnect/i);
         expect(e.message).not.toMatch(/did not render within 30s/i);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the 12/10 13:53 incident: signed-in sidebar texts + NO login wall → NETWORK (no false AUTH revoke)', async () => {
+    // The live 13:53 log: HTTP 200, URL stayed /compose/post (anonymous
+    // visitors ALWAYS get redirected — verified via curl), bodyTail showed
+    // Trending + "Who to follow" + the compose modal frame ("Create post /
+    // Drafts / Post") — all SIGNED-IN UI — but no testids (X stopped
+    // serving them) and no editor. The v7 probe convicted it as loggedOut
+    // via whoToFollow/createPostCta and revoked a LIVE connection. v10: the
+    // classifier goes to /home and must return 'alive' (title "Home / X",
+    // no login form) → NETWORK, retryable, connection NOT revoked.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightV7({
+        sidebarSignedInTexts: true,
+        postButtonEnabled: false,
+      });
+      const promise = adapter.publish(VALID_CREDS, { body: 'Hello world' });
+      await expect(promise).rejects.toThrow(PublishError);
+      try {
+        await promise;
+      } catch (e: any) {
+        expect(e.errorClass).toBe('NETWORK');
+        expect(e.message).toMatch(/session is ALIVE|did not render/i);
+        expect(e.errorClass).not.toBe('AUTH');
       }
     } finally {
       vi.useRealTimers();
@@ -1102,7 +1177,7 @@ describe('publish() — v7 dead session (HTTP 200 logged-out compose shell)', ()
           body: 'Hello with media',
           options: { imageUrl: '/uploads/nonexistent-v7.jpg' },
         }),
-      ).rejects.toThrow(/LOGGED OUT|reconnect/i);
+      ).rejects.toThrow(/login wall|reconnect/i);
     } finally {
       vi.useRealTimers();
     }

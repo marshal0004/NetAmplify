@@ -245,9 +245,10 @@ export class PlaywrightPublishService {
       });
 
       const context = await browser.newContext({
-        userAgent:
-          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 ' +
-          '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+        // v10: NO custom userAgent — the hardcoded Chrome/130 string
+        // mismatched the real binary and is a bot signal (same fix as the
+        // XCookieAdapter + the capture service's v8 note). The real binary
+        // sends its true UA, matching its TLS fingerprint.
         viewport: { width: 1366, height: 768 },
       });
 
@@ -316,10 +317,13 @@ export class PlaywrightPublishService {
       }
 
       // Find the tweet text editor.
-      // X uses a contenteditable div with data-testid="tweetTextarea_0"
+      // v10: X stopped serving tweetTextarea_0 on this rollout (never
+      // matched in any 12/10 incident). Add the semantic fallback:
+      // role="textbox" + contenteditable — the shape X's compose editor
+      // has kept across redesigns.
       this._logger.log('Finding tweet text editor...');
       const editor = await page.$(
-        '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]',
+        '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"], div[role="textbox"][contenteditable="true"]',
       );
       if (!editor) {
         const html = await page.evaluate(() => document.body?.innerText?.substring(0, 300) || '');
@@ -340,9 +344,30 @@ export class PlaywrightPublishService {
       await page.waitForTimeout(1000);
 
       // Find and click the Post button.
-      // X's post button: <button data-testid="tweetButton">
+      // v10: testid first, then the text fallback (an exact-"Post"-texted,
+      // enabled, visible button — X's compose submit button keeps this
+      // literal label; the testid may be gone on this rollout).
       this._logger.log('Clicking Post button...');
-      const postButton = await page.$('button[data-testid="tweetButton"]');
+      let postButton = await page.$('button[data-testid="tweetButton"]');
+      if (!postButton) {
+        postButton = await page
+          .evaluateHandle((): HTMLElement | null => {
+            const roots = [
+              document.querySelector('[role="dialog"]'),
+              document.body,
+            ].filter(Boolean) as HTMLElement[];
+            for (const root of roots) {
+              for (const btn of Array.from(root.querySelectorAll('button'))) {
+                if ((btn.textContent || '').trim() === 'Post' && !(btn as HTMLButtonElement).disabled) {
+                  const rect = (btn as HTMLElement).getBoundingClientRect();
+                  if (rect.width > 0 && rect.height > 0) return btn;
+                }
+              }
+            }
+            return null;
+          })
+          .catch(() => null);
+      }
       if (!postButton) {
         const html = await page.evaluate(() => document.body?.innerText?.substring(0, 300) || '');
         return {
@@ -380,7 +405,22 @@ export class PlaywrightPublishService {
       // Always also do a JS click as a backup — it's idempotent if the
       // tweet was already posted (the button would be gone).
       await page.evaluate(() => {
-        const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement;
+        const btn =
+          (document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null) ||
+          (() => {
+            const roots = [
+              document.querySelector('[role="dialog"]'),
+              document.body,
+            ].filter(Boolean) as HTMLElement[];
+            for (const root of roots) {
+              for (const b of Array.from(root.querySelectorAll('button'))) {
+                if ((b.textContent || '').trim() === 'Post' && !(b as HTMLButtonElement).disabled) {
+                  return b as HTMLButtonElement;
+                }
+              }
+            }
+            return null;
+          })();
         if (btn) btn.click();
       });
 
@@ -401,7 +441,9 @@ export class PlaywrightPublishService {
           //   1. URL changed away from /compose/post
           //   2. Toast notification appeared
           //   3. The tweet editor is now empty (X clears it after posting)
-          const editor = document.querySelector('[data-testid="tweetTextarea_0"]');
+          const editor = document.querySelector(
+            '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"], div[role="textbox"][contenteditable="true"]',
+          );
           const editorEmpty = editor ? editor.textContent?.trim() === '' : true;
           const hasToast = bodyText.includes('Your post was sent')
             || bodyText.includes('Your Post was sent');

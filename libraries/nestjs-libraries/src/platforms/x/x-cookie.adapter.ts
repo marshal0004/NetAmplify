@@ -238,9 +238,11 @@ export class XCookieAdapter implements PlatformAdapter {
       });
 
       const context = await browser.newContext({
-        userAgent:
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-          '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+        // v10: NO custom userAgent. The hardcoded Chrome/130 string (2024)
+        // mismatched the real 2026 binary (Chromium 145) — the same
+        // UA/binary mismatch that was removed from the capture service in
+        // v8 is a strong bot signal X's WAF scores. The real binary sends
+        // its own true UA, which matches its TLS/JA3 fingerprint.
         viewport: { width: 1366, height: 768 },
         locale: 'en-US',
       });
@@ -248,8 +250,6 @@ export class XCookieAdapter implements PlatformAdapter {
       // Anti-detection
       await context.addInitScript(() => {
         Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-        Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
-        (window as any).chrome = { runtime: {}, loadTimes: () => {}, csi: () => {}, app: {} };
       });
 
       // Set X cookies
@@ -311,8 +311,14 @@ export class XCookieAdapter implements PlatformAdapter {
       // intermittent on user deployments, so we RETRY the navigation (fresh
       // page each time — new page state resets any edge verdict on the
       // page/session) before giving up.
+      // v10: the editor selector gains a testid-agnostic fallback. X has
+      // stopped serving tweetTextarea_0 on this rollout (it never matched in
+      // any 12/10 incident — capture verify, username scrape, editor find —
+      // all on pages whose title/URL said signed-in), while role="textbox"
+      // contenteditable is the semantic shape X's compose editor has kept
+      // across redesigns (it is what their Ctrl+Enter handler binds to).
       const editorSelector =
-        '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]';
+        '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"], div[role="textbox"][contenteditable="true"]';
       const NAV_MAX_ATTEMPTS = 3;
       let navResponse: any = null; // Response of the LAST navigation attempt
       let navBodyChildren = -1;
@@ -409,14 +415,17 @@ export class XCookieAdapter implements PlatformAdapter {
               'X redirected compose → login after the 5s check — cookies are invalid. Please reconnect.',
             );
           }
-          const probe = await this._probeSessionState(page);
-          if (probe.loggedOut) {
+          // v10: positive evidence only. The 13:53 incident proved the v7
+          // probe's markers were inverted (see _classifySession). A live
+          // session with a slow/missing editor is now NETWORK (retryable);
+          // AUTH requires seeing an actual login wall.
+          const verdict = await this._classifySession(page);
+          if (verdict === 'loggedOut') {
             throw new PublishError(
               'AUTH',
-              `X served the compose page as HTTP ${navResponse?.status?.() ?? '?'} but the page is ` +
-                `LOGGED OUT — the session cookies are dead on X's side (probe: ` +
-                `${probe.evidence}). The compose editor can never render without a ` +
-                `signed-in session, so retrying cannot succeed. Nothing was typed, nothing ` +
+              `X showed an actual login wall on x.com/home (login form or sign-in CTA) — ` +
+                `the session cookies are dead on X's side. The compose editor can never render ` +
+                `without a signed-in session, so retrying cannot succeed. Nothing was typed, nothing ` +
                 `was attached, no tweet was posted. Please reconnect the X connection ` +
                 `(re-capture validates the session is live before accepting it).`,
             );
@@ -425,7 +434,9 @@ export class XCookieAdapter implements PlatformAdapter {
             'NETWORK',
             `Tweet text editor did not render on x.com/compose/post within 30s ` +
               `(last navigation HTTP ${navResponse?.status?.() ?? '?'}${lastNavError ? `, navigation error: ${lastNavError}` : ''}). ` +
-              `Final URL: ${finalUrl}${probe.evidence ? ` (session probe: ${probe.evidence})` : ''}`,
+              `Final URL: ${finalUrl}. Session check: ${verdict === 'alive'
+                ? 'session is ALIVE on x.com/home (title "Home / X") — the editor simply did not render in time; a retry has a real chance'
+                : 'session state ambiguous — a retry has a real chance; the connection was NOT revoked'}.`,
           );
         }
       }
@@ -441,7 +452,9 @@ export class XCookieAdapter implements PlatformAdapter {
 
       // Verify the text actually landed in the editor.
       const textLanded = await page.evaluate((expected: string) => {
-        const el = document.querySelector('[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]');
+        const el = document.querySelector(
+          '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"], div[role="textbox"][contenteditable="true"]',
+        );
         if (!el) return false;
         const got = (el.textContent || '').trim();
         if (got.length === 0) return false;
@@ -930,23 +943,86 @@ export class XCookieAdapter implements PlatformAdapter {
     isRequestObserved: () => boolean,
   ): Promise<void> {
     // --- Step 1: wait for an ENABLED Post button (upload finalized). ---
+    // v10: testid-agnostic — also accepts the text-"Post" fallback button.
     await page.waitForFunction(
       () => {
-        const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
-        return !!btn && !btn.disabled;
+        const byTestid = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
+        if (byTestid) return !byTestid.disabled;
+        const roots = [
+          document.querySelector('[role="dialog"]'),
+          document.body,
+        ].filter(Boolean) as HTMLElement[];
+        for (const root of roots) {
+          for (const b of Array.from(root.querySelectorAll('button'))) {
+            if ((b.textContent || '').trim() === 'Post') {
+              return !(b as HTMLButtonElement).disabled;
+            }
+          }
+        }
+        return false;
       },
       { timeout: 45_000 },
     );
 
-    // Helper: read the Post button's disabled state right now.
+    // Helper: read the Post button's disabled state right now (v10: also
+    // recognizes the text-"Post" fallback button so the enabled→disabled
+    // transition proof keeps working when the testid is absent).
     const buttonDisabledNow = async (): Promise<boolean> => {
       try {
         return await page.evaluate((): boolean => {
-          const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
-          return !!btn && btn.disabled;
+          const byTestid = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
+          if (byTestid) return byTestid.disabled;
+          const roots = [
+            document.querySelector('[role="dialog"]'),
+            document.body,
+          ].filter(Boolean) as HTMLElement[];
+          for (const root of roots) {
+            for (const b of Array.from(root.querySelectorAll('button'))) {
+              if ((b.textContent || '').trim() === 'Post') {
+                return (b as HTMLButtonElement).disabled;
+              }
+            }
+          }
+          return false;
         });
       } catch {
         return false;
+      }
+    };
+
+    // v10: testid-agnostic Post-button finder. X stopped serving
+    // tweetButton/tweetTextarea_0 testids on this rollout (the 12/10
+    // incidents: every testid-based lookup missed on pages whose title/URL
+    // said signed-in). The compose modal's submit button keeps the literal
+    // text "Post" (single word, exact match) — find it as
+    //   1. button[data-testid="tweetButton"]           (kept, free when present)
+    //   2. an exact-"Post"-texted, enabled, visible button inside the
+    //      [role="dialog"] the compose modal renders in (or the page when
+    //      X serves compose full-screen without a dialog).
+    // Order matters: a disabled text-match must not shadow the testid
+    // button, and vice versa — prefer whichever is ENABLED.
+    const findPostButtonHandle = async (): Promise<any> => {
+      const byTestid = await page.$('button[data-testid="tweetButton"]');
+      if (byTestid) return byTestid;
+      try {
+        return await page.evaluateHandle((): HTMLElement | null => {
+          const roots = [
+            document.querySelector('[role="dialog"]'),
+            document.body,
+          ].filter(Boolean) as HTMLElement[];
+          for (const root of roots) {
+            for (const btn of Array.from(root.querySelectorAll('button'))) {
+              const text = (btn.textContent || '').trim();
+              if (text === 'Post' && !(btn as HTMLButtonElement).disabled) {
+                const rect = (btn as HTMLElement).getBoundingClientRect();
+                if (rect.width > 0 && rect.height > 0) return btn;
+              }
+            }
+          }
+          return null;
+        });
+      } catch {
+        return null;
       }
     };
 
@@ -966,7 +1042,7 @@ export class XCookieAdapter implements PlatformAdapter {
       const disabledBefore = await buttonDisabledNow();
       try {
         const editor = await page.$(
-          '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]',
+          '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"], div[role="textbox"][contenteditable="true"]',
         );
         if (editor) {
           await editor.click({ timeout: 3000 });
@@ -1012,7 +1088,7 @@ export class XCookieAdapter implements PlatformAdapter {
       // the force-click so the transition check below is valid.
       const disabledBeforeForce = await buttonDisabledNow();
       try {
-        const postButton = await page.$('button[data-testid="tweetButton"]');
+        const postButton = await findPostButtonHandle();
         if (postButton) {
           // Force-click: skips Playwright's actionability checks and
           // hit-testing, sending the click directly to the element regardless
@@ -1024,7 +1100,22 @@ export class XCookieAdapter implements PlatformAdapter {
       // force-click's bounding-box center landed on an overlay).
       try {
         await page.evaluate(() => {
-          const btn = document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null;
+          const btn =
+            (document.querySelector('button[data-testid="tweetButton"]') as HTMLButtonElement | null) ||
+            (() => {
+              const roots = [
+                document.querySelector('[role="dialog"]'),
+                document.body,
+              ].filter(Boolean) as HTMLElement[];
+              for (const root of roots) {
+                for (const b of Array.from(root.querySelectorAll('button'))) {
+                  if ((b.textContent || '').trim() === 'Post' && !(b as HTMLButtonElement).disabled) {
+                    return b as HTMLButtonElement;
+                  }
+                }
+              }
+              return null;
+            })();
           if (!btn) return;
           btn.click();
           // Dispatch a synthetic Enter keydown — X's handler also listens for
@@ -1231,74 +1322,73 @@ export class XCookieAdapter implements PlatformAdapter {
   }
 
   /**
-   * v7: probe whether the compose page is in a signed-in state, and if not,
-   * collect the logged-out evidence. Purely read-only DOM inspection — never
-   * throws; on any Playwright failure returns { loggedOut: false } so the
-   * caller falls back to the NETWORK classification (never a false AUTH).
+   * v10: classify the session with POSITIVE evidence only.
    *
-   * The 12/10/2026 09:54 incident: HTTP 200 on /compose/post, URL never
-   * moved to /login, yet the page was X's logged-out shell — no editor, no
-   * alerts, "Who to follow / Create post / Drafts / Post" body. The stored
-   * cookies were dead on X's side. X does NOT always redirect a dead session
-   * to /login; it silently serves the public page. The signed-in markers we
-   * require (any ONE of these proves a live session):
-   *   - [data-testid="AppTabBar_Profile_Link"]  — side-nav profile link
-   *   - [data-testid="SideNav_AccountSwitcher_Button"] — account chip
-   *   - [data-loggedin="true"] — X sets this attr on the root when authed
-   * Logged-out markers (any ONE of these + ZERO signed-in markers → dead):
-     *   - "Who to follow" sidebar block
-   *   - "Create post" + "Drafts" dangling CTA pair (the logged-out compose shell)
+   * The 12/10 13:53 incident: the v7 probe convicted a LIVE session as
+   * logged-out. The user's cookies had been captured at 13:49 (v9 title
+   * probe verified "Home / X" — alive) and the publish at 13:53 got HTTP
+   * 200 on /compose/post, the URL never left /compose/post (an anonymous
+   * visitor is ALWAYS redirected — verified via curl), the body showed
+   * Trending + "Who to follow" with Follow buttons + the compose modal
+   * frame ("Create post / Drafts / Post") — all SIGNED-IN UI. But the
+   * probe's "logged-out markers" ("Who to follow", "Create post"+"Drafts")
+   * were calibrated from the 09:54 incident body and are actually present
+   * on signed-in pages too, while the "signed-in markers" it required are
+   * data-testids that X has stopped serving on this rollout (they never
+   * matched in ANY incident — capture verify, username scrape 16s, editor
+   * find 110s — all on pages whose title/URL said signed-in). Absence of
+   * testids + presence of generic sidebar texts = "logged out" was a false
+   * verdict that revoked a live connection.
+   *
+   * v10 requires positive evidence for BOTH verdicts:
+   *   loggedOut — a login form or sign-in CTA is on the page (what X's
+   *               login wall actually shows a dead session; the 09:54
+   *               shape).
+   *   alive     — the server-rendered title "Home / X" on /home (an
+   *               anonymous /home is the login wall titled "X. It's
+   *               what's happening" — verified via curl), or a signed-in
+   *               testid (kept: costs nothing when present).
+   *   ambiguous — neither: classify NETWORK (retry), NEVER revoke.
+   *
+   * Never throws — a navigation/evaluate failure is 'ambiguous' so the
+   * worst case is a retry, never a wrongful revoke.
    */
-  private async _probeSessionState(page: any): Promise<{
-    loggedOut: boolean;
-    evidence: string;
-  }> {
+  private async _classifySession(
+    page: any,
+  ): Promise<'alive' | 'loggedOut' | 'ambiguous'> {
+    try {
+      await page.goto('https://x.com/home', {
+        waitUntil: 'domcontentloaded',
+        timeout: 30000,
+      });
+    } catch {
+      return 'ambiguous';
+    }
     try {
       const state = await page.evaluate(() => {
-        const signedIn = {
-          profileLink: !!document.querySelector('[data-testid="AppTabBar_Profile_Link"]'),
-          accountSwitcher: !!document.querySelector(
-            '[data-testid="SideNav_AccountSwitcher_Button"]',
-          ),
-          loggedinAttr: !!document.querySelector('[data-loggedin="true"]'),
-        };
         const bodyText = (document.body?.innerText || '').slice(0, 3000);
-        const loggedOutMarkers = {
-          whoToFollow: bodyText.includes('Who to follow'),
-          createPostCta: bodyText.includes('Create post') && bodyText.includes('Drafts'),
-          signInPrompt: /Log in to X|Sign in to X|Join X today/i.test(bodyText),
+        return {
+          title: document.title,
+          loginForm:
+            !!document.querySelector('input[autocomplete="username"]') ||
+            !!document.querySelector('input[name="text"][type="text"]') ||
+            !!document.querySelector('form input[type="text"]'),
+          signInCta: /Log in to X|Sign in to X|Join X today|Sign up now/i.test(bodyText),
+          signedInMarker:
+            !!document.querySelector('[data-testid="AppTabBar_Profile_Link"]') ||
+            !!document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]') ||
+            !!document.querySelector('[data-loggedin="true"]'),
         };
-        return { signedIn, loggedOutMarkers };
       });
-      const anySignedIn =
-        state.signedIn.profileLink ||
-        state.signedIn.accountSwitcher ||
-        state.signedIn.loggedinAttr;
-      const loggedOutMarkers = Object.entries(state.loggedOutMarkers)
-        .filter(([, v]) => v === true)
-        .map(([k]) => k);
-      if (anySignedIn) {
-        return {
-          loggedOut: false,
-          evidence: `signed-in markers: ${Object.entries(state.signedIn)
-            .filter(([, v]) => v)
-            .map(([k]) => k)
-            .join(',') || 'none'}`,
-        };
+      if (state.loginForm || state.signInCta) {
+        return 'loggedOut';
       }
-      if (loggedOutMarkers.length > 0) {
-        return {
-          loggedOut: true,
-          evidence: `no signed-in markers (profileLink=${state.signedIn.profileLink}, ` +
-            `accountSwitcher=${state.signedIn.accountSwitcher}, loggedinAttr=${state.signedIn.loggedinAttr}), ` +
-            `logged-out markers: ${loggedOutMarkers.join(',')}`,
-        };
+      if (/^Home\s*\/\s*X/i.test(state.title) || state.signedInMarker) {
+        return 'alive';
       }
-      return { loggedOut: false, evidence: 'no session markers either way (ambiguous page)' };
-    } catch (e) {
-      // Probe failed (page navigating/closed) — do NOT guess AUTH. Fall back
-      // to NETWORK so the worst case is a retry, never a wrongful revoke.
-      return { loggedOut: false, evidence: `probe unavailable (${(e as Error)?.message || e})` };
+      return 'ambiguous';
+    } catch {
+      return 'ambiguous';
     }
   }
 
