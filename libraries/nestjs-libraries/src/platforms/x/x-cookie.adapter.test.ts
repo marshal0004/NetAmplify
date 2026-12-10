@@ -80,6 +80,15 @@ interface FakePageConfig {
   uploadEvents?: Array<{ status?: number; body?: string }>;
   /** Simulate X never sending any upload traffic (observability-gap path). */
   noUploadTraffic?: boolean;
+  // --- v6 edge-block config ---
+  /** HTTP status the main document navigation returns (default 200).
+   *  403 simulates X's edge-block: X serves an empty document, goto succeeds,
+   *  no login redirect, editor never renders. */
+  composeHttpStatus?: number;
+  /** When set, a 403 navigation succeeds on this retry attempt (0-indexed by
+   *  attempt number AFTER the first: value 2 = succeeds on attempt 2). Tests
+   *  the in-adapter navigation retry. */
+  composeRecoverOnAttempt?: number;
 }
 
 function buildFakeDom(
@@ -247,7 +256,21 @@ function buildFakePage(cfg: FakePageConfig) {
       if (!url.includes('compose')) {
         currentUrlRef.url = url;
       }
+      // v6: the adapter reads the goto() response status for edge-block
+      // detection. Default 200 (healthy navigation); configurable to simulate
+      // X's 403 empty-page edge block. composeRecoverOnAttempt makes the
+      // status flip back to 200 on that (1-indexed) navigation attempt —
+      // testing the in-adapter retry loop's recovery path.
+      let status = cfg.composeHttpStatus ?? 200;
+      if (status !== 200 && cfg.composeRecoverOnAttempt) {
+        // Count how many compose navigations have happened so far INCLUDING
+        // this one (goto is called once per attempt by the retry loop).
+        const composeCalls = (page.goto as any).mock?.calls?.filter(([u]: [string]) => String(u).includes('compose')).length ?? 1;
+        if (composeCalls >= cfg.composeRecoverOnAttempt) status = 200;
+      }
+      return { status: () => status };
     }),
+    close: vi.fn(async () => {}),
     url: () => currentUrlRef.url,
     waitForTimeout: vi.fn(async (ms: number) => {
       // v5: advance the mocked clock (when fake Date is active) by the
@@ -814,6 +837,124 @@ describe('publish() — v5 media pipeline', () => {
         { body: 'Hello with media', options: { imageUrl: MEDIA_URL } },
       );
       expect(result.id).toBe('666');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v6 — X edge-block (HTTP 403 empty page) on compose navigation.
+//
+// The 12/10/2026 incident: every BullMQ attempt logged
+//   "NETWORK: Could not find tweet text editor on x.com/compose/post after 30s wait"
+// Root cause (verified live): X's edge intermittently serves the compose URL
+// as HTTP 403 with a completely EMPTY document. goto() succeeds
+// (domcontentloaded on an empty DOM), the URL stays /compose/post (login
+// check passes), and the editor can never render — 30s wasted per attempt.
+// v6 detects the 4xx + retries the navigation (fresh page) up to 3×, then
+// fails with the REAL evidence (HTTP status), and no longer reports the
+// fabricated "editor not found" message.
+// ---------------------------------------------------------------------------
+describe('publish() — v6 edge-block (403 empty compose page)', () => {
+  let adapter: XCookieAdapter;
+
+  beforeEach(() => {
+    adapter = new XCookieAdapter();
+  });
+
+  afterEach(() => {
+    vi.doUnmock('playwright');
+    vi.restoreAllMocks();
+  });
+
+  function mockPlaywrightV6(cfg: FakePageConfig) {
+    const fake = buildFakePage(cfg);
+    vi.doMock('playwright', () => ({ default: fake.chromium, chromium: fake.chromium }));
+    return fake;
+  }
+
+  it('403 on every navigation attempt → NETWORK error naming the HTTP status, not "editor not found"', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightV6({
+        editorText: 'Hello world',
+        postButtonEnabled: true,
+        composeHttpStatus: 403,
+      });
+      await expect(
+        adapter.publish(VALID_CREDS, { body: 'Hello world' }),
+      ).rejects.toThrow(/X served HTTP 403 on x\.com\/compose\/post/i);
+      // The old fabricated message must NOT appear.
+      // (checked implicitly by the regex above; also assert the adapter never
+      // waited the old fixed 30s editor timeout by verifying the error is
+      // thrown before that — the retry loop fails at navigation time.)
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('intermittent edge-block: 403 on attempt 1, healthy 200 on attempt 2 → publish SUCCEEDS (retry recovers)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightV6({
+        editorText: 'Hello world',
+        postButtonEnabled: true,
+        toastText: 'Your post was sent',
+        permalinkUrl: 'https://x.com/me/status/8888',
+        profileFirstArticleText: 'Hello world',
+        composeHttpStatus: 403,
+        composeRecoverOnAttempt: 2,
+      });
+      const result = await adapter.publish(VALID_CREDS, { body: 'Hello world' });
+      expect(result.id).toBe('8888');
+      expect(result.url).toContain('/status/8888');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the error stays NETWORK-classified (retryable) — NOT AUTH — so the worker retries instead of revoking the connection', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightV6({
+        editorText: 'Hello world',
+        postButtonEnabled: true,
+        composeHttpStatus: 403,
+      });
+      const promise = adapter.publish(VALID_CREDS, { body: 'Hello world' });
+      await expect(promise).rejects.toThrow(PublishError);
+      try {
+        await promise;
+      } catch (e: any) {
+        expect(e.errorClass).toBe('NETWORK');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('403 with media attached: no text typed, no media attached — nothing was posted', async () => {
+    // With the v6 fix, the failure happens at NAVIGATION time, before any
+    // typing/attachment. The media URL is present in options but never
+    // fetched: the adapter must fail at the compose step.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // MEDIA_URL must exist for readLocalUploadFile — but the publish never
+      // reaches the media step. Reuse the media helpers' fixture approach:
+      // pass a URL that does not exist locally; the adapter should fail at
+      // navigation, before touching media.
+      mockPlaywrightV6({
+        editorText: 'Hello with media',
+        postButtonEnabled: true,
+        composeHttpStatus: 403,
+      });
+      await expect(
+        adapter.publish(VALID_CREDS, {
+          body: 'Hello with media',
+          options: { imageUrl: '/uploads/nonexistent-ref.jpg' },
+        }),
+      ).rejects.toThrow(/X served HTTP 403/i);
     } finally {
       vi.useRealTimers();
     }

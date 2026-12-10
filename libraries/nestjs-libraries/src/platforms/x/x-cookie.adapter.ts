@@ -261,7 +261,9 @@ export class XCookieAdapter implements PlatformAdapter {
         },
       ]);
 
-      const page = await context.newPage();
+      // v6: `let` — the edge-block retry loop below replaces the page (fresh
+      // page per navigation attempt), and this binding must follow it.
+      let page = await context.newPage();
 
       // --- v5: install ALL network capture at page creation. ---
       // v4 registered the CreateTweet listeners AFTER the media attach step,
@@ -275,92 +277,119 @@ export class XCookieAdapter implements PlatformAdapter {
       const createTweetCaptureRef: { current: { status: number; body: string | null } | null } = {
         current: null,
       };
-      let createTweetRequestObserved = false;
-      page.on('request', (req: any) => {
-        try {
-          const url = req.url();
-          if (CREATE_TWEET_RE.test(url)) {
-            if (!createTweetRequestObserved) {
-              createTweetRequestObserved = true;
-              this._logger.log('CreateTweet request observed — submit reached X');
-            }
-            return;
-          }
-          if (MEDIA_UPLOAD_RE.test(url)) {
-            mediaUploadEvents.push({
-              ts: Date.now() - captureT0,
-              kind: 'request',
-              method: req.method(),
-              url,
-            });
-          }
-        } catch { /* capture must never break the publish */ }
-      });
-      page.on('response', (resp: any) => {
-        try {
-          const url = resp.url();
-          if (CREATE_TWEET_RE.test(url)) {
-            const status = resp.status();
-            resp
-              .text()
-              .then((body: string) => {
-                createTweetCaptureRef.current = { status, body: (body || '').slice(0, 8000) };
-              })
-              .catch(() => {
-                createTweetCaptureRef.current = { status, body: null };
-              });
-            return;
-          }
-          if (MEDIA_UPLOAD_RE.test(url)) {
-            const status = resp.status();
-            const evt: MediaUploadEvent = {
-              ts: Date.now() - captureT0,
-              kind: 'response',
-              method: resp.request()?.method?.() || 'GET',
-              url,
-              status,
-            };
-            mediaUploadEvents.push(evt);
-            // Small bodies (upload.json responses are ~100-400 bytes): read
-            // the body best-effort. A failed read is non-fatal — the status
-            // line alone still classifies.
-            try {
-              resp
-                .text()
-                .then((body: string) => {
-                  evt.body = (body || '').slice(0, 500) || undefined;
-                })
-                .catch(() => { /* body read is best-effort */ });
-            } catch { /* best-effort */ }
-          }
-        } catch { /* capture must never break the publish */ }
-      });
+      // v6: boxed in a ref object so _installCapture (re-installed on every
+      // fresh page of the retry loop) can flip it — the submit paths below
+      // read it through the same object.
+      const createTweetRequestObservedRef: { current: boolean } = { current: false };
+      this._installCapture(page, mediaUploadEvents, captureT0, createTweetCaptureRef, createTweetRequestObservedRef);
 
-      // Navigate to compose page. 90s timeout — accounts for slow networks
-      // where loading x.com (which downloads MBs of JS bundles) takes longer
-      // than 30s.
-      await page.goto('https://x.com/compose/post', {
-        waitUntil: 'domcontentloaded',
-        timeout: 90000,
-      });
-      await page.waitForTimeout(5000);
+      // --- v6: navigate with edge-block detection. ---
+      // The 12/10/2026 incident: X's edge intermittently serves HTTP 403 with
+      // a completely EMPTY document (<html><head></head><body></body></html> —
+      // no scripts, no body children). goto() SUCCEEDS on that (domcontentloaded
+      // fires on an empty DOM), the URL stays /compose/post (so the login check
+      // at 350 passes), and the editor selector can never appear — the old code
+      // burned 30s waiting for an editor that could never render, then failed
+      // with a fabricated "NETWORK: Could not find tweet text editor" message
+      // across all 3 BullMQ retries (36s each, 108s+ per publish job).
+      // Diagnosis (12/10/2026, verified live against x.com): the 403 is handed
+      // out by X's edge based on session/traffic reputation — same IP gets 200
+      // via curl, same request in headless Chromium gets 403. It is
+      // intermittent on user deployments, so we RETRY the navigation (fresh
+      // page each time — new page state resets any edge verdict on the
+      // page/session) before giving up.
+      const editorSelector =
+        '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]';
+      const NAV_MAX_ATTEMPTS = 3;
+      let navResponse: any = null; // Response of the LAST navigation attempt
+      let navBodyChildren = -1;
+      let lastNavError: string | null = null;
+      for (let navAttempt = 1; navAttempt <= NAV_MAX_ATTEMPTS; navAttempt++) {
+        try {
+          navResponse = await page.goto('https://x.com/compose/post', {
+            waitUntil: 'domcontentloaded',
+            timeout: 90000,
+          });
+        } catch (e) {
+          lastNavError = (e as Error)?.message || String(e);
+          continue; // hard navigation error — retry with a fresh page below
+        }
+        await page.waitForTimeout(5000);
 
-      // Check if redirected to login
-      const currentUrl = page.url();
-      if (currentUrl.includes('login') || currentUrl.includes('flow/login')) {
-        throw new PublishError('AUTH', 'X session expired — cookies are invalid. Please reconnect.');
+        // Check if redirected to login
+        const currentUrl = page.url();
+        if (currentUrl.includes('login') || currentUrl.includes('flow/login')) {
+          throw new PublishError('AUTH', 'X session expired — cookies are invalid. Please reconnect.');
+        }
+
+        // Edge-block signature: HTTP 403 (or 4xx) on the main document with a
+        // DOM that never renders. Probing body children distinguishes the
+        // empty 403 shell (0 children, 0 scripts) from a real page still
+        // hydrating (children > 0 growing).
+        const status = navResponse?.status?.() ?? 0;
+        if (status >= 400 || status === 0) {
+          try {
+            navBodyChildren = await page.evaluate(
+              () => (document.body ? document.body.children.length : -1),
+            );
+          } catch {
+            navBodyChildren = -1;
+          }
+          this._logger.warn(
+            `compose navigation attempt ${navAttempt}/${NAV_MAX_ATTEMPTS}: HTTP ${status} on x.com/compose/post` +
+              ` (body children: ${navBodyChildren}) — X edge block signature, retrying with a fresh page`,
+          );
+          if (navAttempt < NAV_MAX_ATTEMPTS) {
+            // Fresh page: resets page-level state (and the edge verdict that
+            // was levelled at this page's session). Capture listeners are
+            // re-installed — they live on the page object, which is replaced.
+            try { await page.close(); } catch { /* closing best-effort */ }
+            page = await context.newPage();
+            this._installCapture(page, mediaUploadEvents, captureT0, createTweetCaptureRef);
+            continue;
+          }
+          // Final attempt also 4xx — dump diagnostics and fail with REAL evidence.
+          await this._dumpFailureDiagnostics(page, null, false, mediaUploadEvents);
+          throw new PublishError(
+            'NETWORK',
+            `X served HTTP ${status} on x.com/compose/post with an empty page ` +
+              `(body children: ${navBodyChildren}) — X edge block. No text was typed, no media was attached, nothing was posted. ` +
+              `Retried navigation ${NAV_MAX_ATTEMPTS}× without success.`,
+          );
+        }
+
+        // Status < 400: navigation looks healthy — proceed to the editor wait.
+        break;
       }
 
       // Wait for the tweet text editor to appear.
-      const editorSelector =
-        '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"]';
       let editor = await page.$(editorSelector);
       if (!editor) {
         try {
           await page.waitForSelector(editorSelector, { timeout: 30000 });
           editor = await page.$(editorSelector);
         } catch {
-          throw new PublishError('NETWORK', 'Could not find tweet text editor on x.com/compose/post after 30s wait');
+          // v6: the old message ("Could not find tweet text editor … after 30s
+          // wait") was a fabricated guess. Dump evidence first so the failure
+          // carries the real page state, and name the last observed navigation
+          // status — the two dominant causes of "no editor" are (a) the
+          // edge-block empty page (handled above with retry) and (b) X's
+          // login redirect landing AFTER the one-shot 5s URL check. Distinguish
+          // them here with what we actually observed.
+          await this._dumpFailureDiagnostics(page, null, false, mediaUploadEvents);
+          const finalUrl = page.url();
+          if (finalUrl.includes('login') || finalUrl.includes('flow/login')) {
+            throw new PublishError(
+              'AUTH',
+              'X redirected compose → login after the 5s check — cookies are invalid. Please reconnect.',
+            );
+          }
+          throw new PublishError(
+            'NETWORK',
+            `Tweet text editor did not render on x.com/compose/post within 30s ` +
+              `(last navigation HTTP ${navResponse?.status?.() ?? '?'}${lastNavError ? `, navigation error: ${lastNavError}` : ''}). ` +
+              `Final URL: ${finalUrl}`,
+          );
         }
       }
       if (!editor) {
@@ -590,7 +619,7 @@ export class XCookieAdapter implements PlatformAdapter {
       // pressing Ctrl+Enter, and retries the whole sequence up to 3 times
       // until the CreateTweet request is observed.
       const submitStartedAt = Date.now();
-      await this._submitTweet(page, () => createTweetRequestObserved);
+      await this._submitTweet(page, () => createTweetRequestObservedRef.current);
 
       // --- Poll for confirmation. 45s hard timeout. ---
       // Proofs of success, in priority order:
@@ -705,7 +734,7 @@ export class XCookieAdapter implements PlatformAdapter {
           ? sizeAwareUploadWindowMs(mediaBytes)
           : 30_000;
         if (
-          !createTweetRequestObserved &&
+          !createTweetRequestObservedRef.current &&
           Date.now() - submitStartedAt > noRequestTimeoutMs
         ) {
           // Evidence-based note: what the media pipeline was ACTUALLY doing
@@ -1162,6 +1191,90 @@ export class XCookieAdapter implements PlatformAdapter {
         reason: `profile verification error: ${(e as Error)?.message || String(e)}`,
       };
     }
+  }
+
+  /**
+   * v6: install the network capture listeners on a page.
+   *
+   * v5 installed these inline at page creation, which was fine while the
+   * adapter used ONE page for its whole lifetime. The v6 edge-block retry
+   * loop replaces the page (fresh page per navigation attempt) — the
+   * listeners live on the page object, so they must be re-installed on
+   * every new page or the retry's upload/CreateTweet traffic would be
+   * invisible to the evidence pipeline (the exact observability gap v5
+   * closed for the media pipeline; the same gap must not be reintroduced
+   * by the retry loop).
+   *
+   * Same capture semantics as v5: every request/response on
+   * upload.x.com (INIT/APPEND/FINALIZE + STATUS) is recorded, and the
+   * CreateTweet exchange (status + body) is captured for classification.
+   * Best-effort throughout — a capture failure must never break the publish.
+   */
+  private _installCapture(
+    page: any,
+    mediaUploadEvents: MediaUploadEvent[],
+    captureT0: number,
+    createTweetCaptureRef: { current: { status: number; body: string | null } | null },
+    createTweetRequestObservedRef: { current: boolean } = { current: false },
+  ): void {
+    try {
+      page.on('request', (req: any) => {
+        try {
+          const url = req.url();
+          if (CREATE_TWEET_RE.test(url)) {
+            if (!createTweetRequestObservedRef.current) {
+              createTweetRequestObservedRef.current = true;
+              this._logger.log('CreateTweet request observed — submit reached X');
+            }
+            return;
+          }
+          if (MEDIA_UPLOAD_RE.test(url)) {
+            mediaUploadEvents.push({
+              ts: Date.now() - captureT0,
+              kind: 'request',
+              method: req.method(),
+              url,
+            });
+          }
+        } catch { /* capture must never break the publish */ }
+      });
+      page.on('response', (resp: any) => {
+        try {
+          const url = resp.url();
+          if (CREATE_TWEET_RE.test(url)) {
+            const status = resp.status();
+            resp
+              .text()
+              .then((body: string) => {
+                createTweetCaptureRef.current = { status, body: (body || '').slice(0, 8000) };
+              })
+              .catch(() => {
+                createTweetCaptureRef.current = { status, body: null };
+              });
+            return;
+          }
+          if (MEDIA_UPLOAD_RE.test(url)) {
+            const status = resp.status();
+            const evt: MediaUploadEvent = {
+              ts: Date.now() - captureT0,
+              kind: 'response',
+              method: resp.request()?.method?.() || 'GET',
+              url,
+              status,
+            };
+            mediaUploadEvents.push(evt);
+            try {
+              resp
+                .text()
+                .then((body: string) => {
+                  evt.body = (body || '').slice(0, 500) || undefined;
+                })
+                .catch(() => { /* body read is best-effort */ });
+            } catch { /* best-effort */ }
+          }
+        } catch { /* capture must never break the publish */ }
+      });
+    } catch { /* install must never break the publish */ }
   }
 
   /**
