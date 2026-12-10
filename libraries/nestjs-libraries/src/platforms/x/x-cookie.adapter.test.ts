@@ -110,6 +110,18 @@ interface FakePageConfig {
    *  via whoToFollow/createPostCta; v10 must classify NETWORK (no login
    *  wall, ambiguous → retry), NOT AUTH. */
   sidebarSignedInTexts?: boolean;
+  /** v11 (the 14:45 incident): the FIRST page.$ call on the compose page
+   *  throws "Execution context was destroyed, most likely because of a
+   *  navigation" — X's SPA navigating mid-query. Everything else is healthy.
+   *  The adapter's _navSafeQuery must retry through it and the publish must
+   *  still SUCCEED (the old one-shot page.$ failed the publish as NETWORK
+   *  on every attempt, 1/3 → 2/3 → 3/3). */
+  navDestroysContext?: boolean;
+  /** v11 negative control: EVERY page.$ throws the context-destroyed
+   *  signature (page genuinely broken, e.g. the context dies the instant
+   *  it is created). _navSafeQuery must stay bounded (3 attempts) and let
+   *  the error propagate — no infinite retry. */
+  navDestroysContextEveryTime?: boolean;
 }
 
 function buildFakeDom(
@@ -390,6 +402,23 @@ function buildFakePage(cfg: FakePageConfig) {
       }
     }),
     $: vi.fn(async (selector: string) => {
+      // v11 (the 14:45 incident): the first page.$ call hits one of X's
+      // own client-side navigations and Playwright destroys the execution
+      // context mid-query. The real signature — the adapter's _navSafeQuery
+      // must retry and recover.
+      if (cfg.navDestroysContext && !(page as any).__navThrowDone) {
+        (page as any).__navThrowDone = true;
+        throw new Error(
+          'page.$: Execution context was destroyed, most likely because of a navigation',
+        );
+      }
+      // v11 negative control: the context dies on EVERY query — the page is
+      // genuinely broken; _navSafeQuery must give up bounded.
+      if (cfg.navDestroysContextEveryTime) {
+        throw new Error(
+          'page.$: Execution context was destroyed, most likely because of a navigation',
+        );
+      }
       if (selector.includes('tweetTextarea') || selector.includes('textbox')) {
         // v7: editor never renders (dead session, slow-but-alive page, or
         // the 13:53 shape with no testids).
@@ -1178,6 +1207,87 @@ describe('publish() — v7 dead session (HTTP 200 logged-out compose shell)', ()
           options: { imageUrl: '/uploads/nonexistent-v7.jpg' },
         }),
       ).rejects.toThrow(/login wall|reconnect/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('publish() — v11 transient navigation ("Execution context was destroyed")', () => {
+  let adapter: XCookieAdapter;
+
+  beforeEach(() => {
+    adapter = new XCookieAdapter();
+  });
+
+  afterEach(() => {
+    vi.doUnmock('playwright');
+    vi.restoreAllMocks();
+  });
+
+  function mockPlaywrightV11(cfg: FakePageConfig) {
+    const fake = buildFakePage(cfg);
+    vi.doMock('playwright', () => ({ default: fake.chromium, chromium: fake.chromium }));
+    return fake;
+  }
+
+  it('the 14:45 incident signature: first page.$ throws "context destroyed" — publish retries through it and SUCCEEDS', async () => {
+    // The live 14:45 log (attempts 1 and 2, both failed as NETWORK):
+    //   Playwright X publish failed: page.$: Execution context was
+    //   destroyed, most likely because of a navigation
+    // The session was alive (Auto-Capture verified it minutes earlier at
+    // 14:42) and the editor renders fine a moment later — X's SPA was just
+    // navigating at the exact moment of the query. v11: _navSafeQuery
+    // retries, the publish completes, no retry of the job is needed.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightV11({
+        navDestroysContext: true,
+        editorText: 'Hello world',
+        postButtonEnabled: true,
+        createTweetStatus: 200,
+        createTweetBody: JSON.stringify({
+          data: {
+            create_tweet: {
+              tweet_results: {
+                result: {
+                  rest_id: '1400456789012',
+                  core: { user_results: { result: { legacy: { screen_name: 'me' } } } },
+                },
+              },
+            },
+          },
+        }),
+        profileFirstArticleText: 'Hello world',
+      });
+      const result = await adapter.publish(VALID_CREDS, { body: 'Hello world' });
+      expect(result.id).toBe('1400456789012');
+      expect(result.url).toBe('https://x.com/me/status/1400456789012');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a persistent context destruction (page truly broken) still fails — bounded, no infinite retry', async () => {
+    // Every page.$ throws the context-destroyed signature. _navSafeQuery
+    // retries its bounded 3 times and then lets the error propagate — the
+    // adapter classifies it NETWORK (retryable by the worker). The publish
+    // must NOT hang or loop forever.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightV11({
+        navDestroysContextEveryTime: true,
+        editorText: 'Hello world',
+        postButtonEnabled: true,
+      });
+      const promise = adapter.publish(VALID_CREDS, { body: 'Hello world' });
+      await expect(promise).rejects.toThrow(PublishError);
+      try {
+        await promise;
+      } catch (e: any) {
+        expect(e.errorClass).toBe('NETWORK');
+        expect(e.message).toMatch(/Execution context was destroyed/i);
+      }
     } finally {
       vi.useRealTimers();
     }

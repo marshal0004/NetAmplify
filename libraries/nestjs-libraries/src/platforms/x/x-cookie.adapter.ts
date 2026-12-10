@@ -382,11 +382,18 @@ export class XCookieAdapter implements PlatformAdapter {
       }
 
       // Wait for the tweet text editor to appear.
-      let editor = await page.$(editorSelector);
+      // v11: the 14:45 incident — the one-shot page.$ ran exactly while X's
+      // SPA was doing one of its own client-side navigations (compose →
+      // intent / session re-validation), which destroys the JS execution
+      // context mid-query. Playwright then throws "Execution context was
+      // destroyed, most likely because of a navigation" and the whole publish
+      // failed as NETWORK on every attempt. page.$ is now issued through
+      // _navSafeQuery, which retries the query after the navigation settles.
+      let editor = await this._navSafeQuery(page, editorSelector);
       if (!editor) {
         try {
           await page.waitForSelector(editorSelector, { timeout: 30000 });
-          editor = await page.$(editorSelector);
+          editor = await this._navSafeQuery(page, editorSelector);
         } catch {
           // v6: the old message ("Could not find tweet text editor … after 30s
           // wait") was a fabricated guess. Dump evidence first so the failure
@@ -519,7 +526,7 @@ export class XCookieAdapter implements PlatformAdapter {
           let fileInput: any = null;
           let usedSelector = '';
           for (const selector of fileInputSelectors) {
-            fileInput = await page.$(selector);
+            fileInput = await this._navSafeQuery(page, selector);
             if (fileInput) {
               usedSelector = selector;
               this._logger.log(`Found file input using selector: ${selector}`);
@@ -1002,7 +1009,9 @@ export class XCookieAdapter implements PlatformAdapter {
     // Order matters: a disabled text-match must not shadow the testid
     // button, and vice versa — prefer whichever is ENABLED.
     const findPostButtonHandle = async (): Promise<any> => {
-      const byTestid = await page.$('button[data-testid="tweetButton"]');
+      // v11: navigation-tolerant query (see _navSafeQuery — the 14:45
+      // "Execution context was destroyed" incident).
+      const byTestid = await this._navSafeQuery(page, 'button[data-testid="tweetButton"]');
       if (byTestid) return byTestid;
       try {
         return await page.evaluateHandle((): HTMLElement | null => {
@@ -1041,7 +1050,9 @@ export class XCookieAdapter implements PlatformAdapter {
       // request observation is the other, fully-authoritative signal.
       const disabledBefore = await buttonDisabledNow();
       try {
-        const editor = await page.$(
+        // v11: navigation-tolerant query (see _navSafeQuery).
+        const editor = await this._navSafeQuery(
+          page,
           '[data-testid="tweetTextarea_0"], div[role="textbox"][data-testid="tweetTextarea"], div[role="textbox"][contenteditable="true"]',
         );
         if (editor) {
@@ -1353,6 +1364,49 @@ export class XCookieAdapter implements PlatformAdapter {
    * Never throws — a navigation/evaluate failure is 'ambiguous' so the
    * worst case is a retry, never a wrongful revoke.
    */
+  /**
+   * v11 (the 14:45 incident): navigation-tolerant element query.
+   *
+   * The live log (12/10 14:45, attempts 1 and 2, both failed):
+   *   PublishFailed ... errorClass=NETWORK: Playwright X publish failed:
+   *   page.$: Execution context was destroyed, most likely because of a
+   *   navigation
+   *
+   * Cause: after `goto('https://x.com/compose/post')` X's SPA performs its
+   * own client-side navigations (compose → intent redirect, session
+   * re-validation, hydration route swaps). Each one destroys the page's JS
+   * execution context. Any `page.$(...)` issued in that window throws — it
+   * is a transient race, not a dead session and not an edge block, but the
+   * old one-shot query let it bubble all the way out as NETWORK and burned
+   * every BullMQ retry.
+   *
+   * Fix: issue the query, and on the context-destroyed signature (or a
+   * "crashed"/navigation error class) wait briefly for the navigation to
+   * settle, then retry — bounded, so a genuinely broken page still fails.
+   * Returns the handle page.$ produced, or null when the selector simply
+   * doesn't match (unchanged semantics for callers).
+   */
+  private async _navSafeQuery(page: any, selector: string, attempts = 3): Promise<any> {
+    for (let i = 1; i <= attempts; i++) {
+      try {
+        return await page.$(selector);
+      } catch (e: any) {
+        const msg = String(e?.message || e);
+        const transientNav =
+          /Execution context was destroyed|most likely because of a navigation|Target page, context or browser has been closed|Page crashed|Navigating frame.*detached/i.test(
+            msg,
+          );
+        if (!transientNav || i === attempts) throw e;
+        this._logger.warn(
+          `_navSafeQuery(${selector}) hit a transient navigation on attempt ${i}/${attempts} — retrying in 750ms`,
+        );
+        await page.waitForTimeout(750).catch(() => undefined);
+      }
+    }
+    // Unreachable: the loop returns or throws.
+    return null;
+  }
+
   private async _classifySession(
     page: any,
   ): Promise<'alive' | 'loggedOut' | 'ambiguous'> {
