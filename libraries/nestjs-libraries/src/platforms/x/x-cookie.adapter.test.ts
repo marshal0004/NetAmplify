@@ -89,6 +89,16 @@ interface FakePageConfig {
    *  attempt number AFTER the first: value 2 = succeeds on attempt 2). Tests
    *  the in-adapter navigation retry. */
   composeRecoverOnAttempt?: number;
+  // --- v7 dead-session config ---
+  /** Simulates the 12/10 09:54 incident: HTTP 200 on /compose/post but the
+   *  page is X's LOGGED-OUT shell — editor never renders (waitForSelector
+   *  times out), no login redirect, no signed-in nav markers, logged-out
+   *  sidebar body. The adapter's session probe must classify AUTH. */
+  deadSession?: boolean;
+  /** Editor times out like deadSession, BUT signed-in nav markers are
+   *  present (session alive, page merely slow/hydrating). The probe must
+   *  keep the classification NETWORK — the guard against a false AUTH. */
+  editorNeverRenders?: boolean;
 }
 
 function buildFakeDom(
@@ -98,6 +108,8 @@ function buildFakeDom(
 ) {
   // Editor element.
   const editorEl = makeNode({ textContent: cfg.editorText ?? 'Hello world' });
+  // v7 dead-session: the compose editor NEVER renders (the probe's
+  // waitForSelector times out) — see waitForSelector below.
   // Post button. The `disabled` flag is dynamic: it is true when the test
   // config disables it, OR when a submit has registered (v3 _submitTweet
   // treats a disabled Post button as the fast submit-registered signal).
@@ -132,12 +144,39 @@ function buildFakeDom(
   if (cfg.toastText) bodyParts.push(cfg.toastText);
   if (cfg.duplicateToast) bodyParts.push('Whoops! You already said that.');
   if (cfg.bodyTail) bodyParts.push(cfg.bodyTail);
+  // v7 dead-session: X's logged-out compose shell body (from the live
+  // 12/10 09:54 incident diagnostics: "Who to follow ... Create post
+  // Drafts Post", editorChars:0, alerts:[]).
+  if (cfg.deadSession) {
+    bodyParts.push(
+      'X · Trending #SuprasavAbhiyan Show more Who to follow ... Terms · Privacy · Cookies · Accessibility · Ads Info · More © 2026 X Corp. Create post Drafts Post',
+    );
+  } else if (cfg.editorNeverRenders) {
+    // Slow-but-alive page: no editor yet, no logged-out markers either.
+    bodyParts.push('X · Trending ... (hydrating)');
+  }
   const bodyInnerText = bodyParts.join('\n');
 
   // querySelector implementation.
   function querySelector(sel: string): FakeNode | null {
     const s = sel.trim();
-    if (s.includes('tweetTextarea_0') || s.includes('textbox')) return editorEl;
+    // v7 session probe: signed-in markers. Present when the session is
+    // alive (editorNeverRenders keeps them while hiding only the editor;
+    // deadSession hides them too).
+    const hideSignedIn = cfg.deadSession === true;
+    if (s.includes('AppTabBar_Profile_Link') || s.includes('SideNav_AccountSwitcher_Button')) {
+      return hideSignedIn ? null : makeNode({ textContent: '', href: '/me' });
+    }
+    if (s.includes('data-loggedin')) {
+      return hideSignedIn ? null : makeNode({ textContent: '' });
+    }
+    const editorGone = cfg.deadSession === true || cfg.editorNeverRenders === true;
+    if (s.includes('tweetTextarea_0') || s.includes('textbox')) {
+      // v7: the compose editor never renders (dead session, or a slow page
+      // with a live session).
+      if (editorGone) return null;
+      return editorEl;
+    }
     if (s.includes('tweetButton') || s.includes('data-testid="tweetButton"]')) return postBtn;
     if (s.includes('tweetPhoto') || (s.includes('attachments') && s.includes('img'))) {
       return cfg.attachmentLoaded ? attachmentImg : null;
@@ -298,9 +337,19 @@ function buildFakePage(cfg: FakePageConfig) {
         }
       }
     }),
-    waitForSelector: vi.fn(async () => {}),
+    waitForSelector: vi.fn(async (selector: string) => {
+      // v7: the editor selector never appears for a dead session (the
+      // incident signature) or a slow-but-alive page — the exact 30s timeout
+      // in production; instant here.
+      const editorGone = cfg.deadSession === true || cfg.editorNeverRenders === true;
+      if (editorGone && (selector.includes('tweetTextarea') || selector.includes('textbox'))) {
+        throw new Error('timeout: editor never renders');
+      }
+    }),
     $: vi.fn(async (selector: string) => {
       if (selector.includes('tweetTextarea') || selector.includes('textbox')) {
+        // v7: editor never renders (dead session, or slow-but-alive page).
+        if (cfg.deadSession || cfg.editorNeverRenders) return null;
         return { click: async () => {} };
       }
       if (selector.includes('tweetButton')) {
@@ -955,6 +1004,105 @@ describe('publish() — v6 edge-block (403 empty compose page)', () => {
           options: { imageUrl: '/uploads/nonexistent-ref.jpg' },
         }),
       ).rejects.toThrow(/X served HTTP 403/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v7 — dead session: HTTP 200 on compose, URL never redirects, but X renders
+// its LOGGED-OUT shell. The 12/10 09:54 incident (live logs):
+//   diagnostics: {"url":"https://x.com/compose/post","editorChars":0,
+//   "alerts":[],"bodyTail":"... Who to follow ... Create post Drafts Post"}
+//   → "NETWORK: Tweet text editor did not render ... within 30s (last
+//     navigation HTTP 200)" × 3 BullMQ retries, ~105s wasted.
+// Root cause: the stored auth_token was dead on X's side. X does NOT always
+// redirect dead sessions to /login — it silently serves the logged-out page.
+// v7 classifies this as AUTH (unrecoverable, revoke + reconnect) instead of
+// NETWORK (retry forever on a session that can never succeed).
+// ---------------------------------------------------------------------------
+describe('publish() — v7 dead session (HTTP 200 logged-out compose shell)', () => {
+  let adapter: XCookieAdapter;
+
+  beforeEach(() => {
+    adapter = new XCookieAdapter();
+  });
+
+  afterEach(() => {
+    vi.doUnmock('playwright');
+    vi.restoreAllMocks();
+  });
+
+  function mockPlaywrightV7(cfg: FakePageConfig) {
+    const fake = buildFakePage(cfg);
+    vi.doMock('playwright', () => ({ default: fake.chromium, chromium: fake.chromium }));
+    return fake;
+  }
+
+  it('the 12/10 09:54 incident signature: 200 + no editor + logged-out markers → AUTH, not NETWORK', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightV7({
+        deadSession: true,
+        postButtonEnabled: false,
+        // HTTP 200 (the default) + URL stays /compose/post — exactly the
+        // incident: v6's login-redirect check and 4xx check both pass.
+      });
+      const promise = adapter.publish(VALID_CREDS, { body: 'Hello world' });
+      await expect(promise).rejects.toThrow(PublishError);
+      try {
+        await promise;
+      } catch (e: any) {
+        // The core v7 assertion: AUTH, so the worker revokes the connection
+        // and asks the user to reconnect — instead of 3 futile retries.
+        expect(e.errorClass).toBe('AUTH');
+        expect(e.message).toMatch(/LOGGED OUT|dead on X's side|reconnect/i);
+        expect(e.message).not.toMatch(/did not render within 30s/i);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('no false AUTH: a signed-in page that merely renders slowly stays NETWORK', async () => {
+    // Editor times out (waitForSelector throws) BUT signed-in markers are
+    // present (editorNeverRenders keeps the probe's nav markers while hiding
+    // only the editor). The probe must keep this as NETWORK — retryable —
+    // never a wrongful revoke. This is the guard against the v7 fix becoming
+    // its own incident (revoking live connections on a slow day).
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightV7({
+        editorNeverRenders: true,
+        postButtonEnabled: true,
+      });
+      const promise = adapter.publish(VALID_CREDS, { body: 'Hello world' });
+      await expect(promise).rejects.toThrow(PublishError);
+      try {
+        await promise;
+      } catch (e: any) {
+        expect(e.errorClass).toBe('NETWORK');
+        expect(e.message).toMatch(/did not render|editor/i);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('dead session with media pending: fails at the editor step, before any upload — nothing was posted', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      mockPlaywrightV7({
+        deadSession: true,
+        postButtonEnabled: false,
+      });
+      await expect(
+        adapter.publish(VALID_CREDS, {
+          body: 'Hello with media',
+          options: { imageUrl: '/uploads/nonexistent-v7.jpg' },
+        }),
+      ).rejects.toThrow(/LOGGED OUT|reconnect/i);
     } finally {
       vi.useRealTimers();
     }

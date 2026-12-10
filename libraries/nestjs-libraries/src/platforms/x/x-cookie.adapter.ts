@@ -58,6 +58,19 @@
 //      screenshot. v4's most common production failure path — the 45s stall
 //      throw inside the poll loop — skipped the dump entirely, which is why
 //      production failures showed no evidence.
+//
+// RELIABILITY MODEL ADDENDUM (v7 — the 12/10 09:54 editor-never-renders incident):
+//  11. Dead-session probe — HTTP 200 on /compose/post with the editor never
+//      rendering was NOT the v6 edge block. X served the compose URL 200 but
+//      rendered its LOGGED-OUT shell ("Who to follow", a dangling
+//      "Create post / Drafts / Post" CTA, zero signed-in nav markers) because
+//      the stored auth_token was dead on X's side — X does not always redirect
+//      dead sessions to /login. When the editor times out, we now probe the
+//      page's login state and classify AUTH when the logged-out signature is
+//      present, so the worker revokes the connection + asks the user to
+//      reconnect instead of burning 3× BullMQ retries on an unrecoverable
+//      session. The probe never guesses: any signed-in marker (or an
+//      unavailable probe) falls back to NETWORK.
 
 import { Injectable, Logger } from '@nestjs/common';
 import type {
@@ -376,6 +389,18 @@ export class XCookieAdapter implements PlatformAdapter {
           // edge-block empty page (handled above with retry) and (b) X's
           // login redirect landing AFTER the one-shot 5s URL check. Distinguish
           // them here with what we actually observed.
+          //
+          // v7: there is a THIRD cause, seen live on 12/10 09:54 — a DEAD
+          // SESSION. X serves /compose/post as HTTP 200 but renders the
+          // LOGGED-OUT shell (no tweetTextarea_0 ever, no alerts, a
+          // "Who to follow / Create post / Drafts / Post" body, and no
+          // signed-in nav chrome). The stored cookies are invalid on X's
+          // side, so no amount of retrying can ever succeed — v6 classified
+          // this as NETWORK, burning 3× BullMQ retries (~105s) on an
+          // unrecoverable session. Probe the page's login state and
+          // classify AUTH when the logged-out signature is present, so the
+          // worker revokes the connection + tells the user to reconnect
+          // instead of retrying.
           await this._dumpFailureDiagnostics(page, null, false, mediaUploadEvents);
           const finalUrl = page.url();
           if (finalUrl.includes('login') || finalUrl.includes('flow/login')) {
@@ -384,11 +409,23 @@ export class XCookieAdapter implements PlatformAdapter {
               'X redirected compose → login after the 5s check — cookies are invalid. Please reconnect.',
             );
           }
+          const probe = await this._probeSessionState(page);
+          if (probe.loggedOut) {
+            throw new PublishError(
+              'AUTH',
+              `X served the compose page as HTTP ${navResponse?.status?.() ?? '?'} but the page is ` +
+                `LOGGED OUT — the session cookies are dead on X's side (probe: ` +
+                `${probe.evidence}). The compose editor can never render without a ` +
+                `signed-in session, so retrying cannot succeed. Nothing was typed, nothing ` +
+                `was attached, no tweet was posted. Please reconnect the X connection ` +
+                `(re-capture validates the session is live before accepting it).`,
+            );
+          }
           throw new PublishError(
             'NETWORK',
             `Tweet text editor did not render on x.com/compose/post within 30s ` +
               `(last navigation HTTP ${navResponse?.status?.() ?? '?'}${lastNavError ? `, navigation error: ${lastNavError}` : ''}). ` +
-              `Final URL: ${finalUrl}`,
+              `Final URL: ${finalUrl}${probe.evidence ? ` (session probe: ${probe.evidence})` : ''}`,
           );
         }
       }
@@ -1190,6 +1227,78 @@ export class XCookieAdapter implements PlatformAdapter {
         ok: false,
         reason: `profile verification error: ${(e as Error)?.message || String(e)}`,
       };
+    }
+  }
+
+  /**
+   * v7: probe whether the compose page is in a signed-in state, and if not,
+   * collect the logged-out evidence. Purely read-only DOM inspection — never
+   * throws; on any Playwright failure returns { loggedOut: false } so the
+   * caller falls back to the NETWORK classification (never a false AUTH).
+   *
+   * The 12/10/2026 09:54 incident: HTTP 200 on /compose/post, URL never
+   * moved to /login, yet the page was X's logged-out shell — no editor, no
+   * alerts, "Who to follow / Create post / Drafts / Post" body. The stored
+   * cookies were dead on X's side. X does NOT always redirect a dead session
+   * to /login; it silently serves the public page. The signed-in markers we
+   * require (any ONE of these proves a live session):
+   *   - [data-testid="AppTabBar_Profile_Link"]  — side-nav profile link
+   *   - [data-testid="SideNav_AccountSwitcher_Button"] — account chip
+   *   - [data-loggedin="true"] — X sets this attr on the root when authed
+   * Logged-out markers (any ONE of these + ZERO signed-in markers → dead):
+     *   - "Who to follow" sidebar block
+   *   - "Create post" + "Drafts" dangling CTA pair (the logged-out compose shell)
+   */
+  private async _probeSessionState(page: any): Promise<{
+    loggedOut: boolean;
+    evidence: string;
+  }> {
+    try {
+      const state = await page.evaluate(() => {
+        const signedIn = {
+          profileLink: !!document.querySelector('[data-testid="AppTabBar_Profile_Link"]'),
+          accountSwitcher: !!document.querySelector(
+            '[data-testid="SideNav_AccountSwitcher_Button"]',
+          ),
+          loggedinAttr: !!document.querySelector('[data-loggedin="true"]'),
+        };
+        const bodyText = (document.body?.innerText || '').slice(0, 3000);
+        const loggedOutMarkers = {
+          whoToFollow: bodyText.includes('Who to follow'),
+          createPostCta: bodyText.includes('Create post') && bodyText.includes('Drafts'),
+          signInPrompt: /Log in to X|Sign in to X|Join X today/i.test(bodyText),
+        };
+        return { signedIn, loggedOutMarkers };
+      });
+      const anySignedIn =
+        state.signedIn.profileLink ||
+        state.signedIn.accountSwitcher ||
+        state.signedIn.loggedinAttr;
+      const loggedOutMarkers = Object.entries(state.loggedOutMarkers)
+        .filter(([, v]) => v === true)
+        .map(([k]) => k);
+      if (anySignedIn) {
+        return {
+          loggedOut: false,
+          evidence: `signed-in markers: ${Object.entries(state.signedIn)
+            .filter(([, v]) => v)
+            .map(([k]) => k)
+            .join(',') || 'none'}`,
+        };
+      }
+      if (loggedOutMarkers.length > 0) {
+        return {
+          loggedOut: true,
+          evidence: `no signed-in markers (profileLink=${state.signedIn.profileLink}, ` +
+            `accountSwitcher=${state.signedIn.accountSwitcher}, loggedinAttr=${state.signedIn.loggedinAttr}), ` +
+            `logged-out markers: ${loggedOutMarkers.join(',')}`,
+        };
+      }
+      return { loggedOut: false, evidence: 'no session markers either way (ambiguous page)' };
+    } catch (e) {
+      // Probe failed (page navigating/closed) — do NOT guess AUTH. Fall back
+      // to NETWORK so the worst case is a retry, never a wrongful revoke.
+      return { loggedOut: false, evidence: `probe unavailable (${(e as Error)?.message || e})` };
     }
   }
 

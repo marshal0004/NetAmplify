@@ -222,6 +222,101 @@ export class TwitterCaptureService {
         );
       }
 
+      // v7: STALE-SESSION GUARD. The 12/10 09:54 incident: the capture
+      // "completed" 1s after launch because the persistent profile already
+      // contained auth_token + ct0 from an EARLIER session — but that session
+      // was dead on X's side (home rendered logged-out, username scrape
+      // failed, placeholder "X user" was stored). Every subsequent publish
+      // then failed as NETWORK/editor-not-rendering. Cookies present in the
+      // profile ≠ session alive on X's servers. Verify BEFORE accepting:
+      // navigate to /home and require a signed-in page. If it renders
+      // logged-out, the stored cookies are stale — reject them and keep
+      // waiting for the user to actually log in (within the same 5-min
+      // window), instead of accepting dead cookies. The re-poll ignores the
+      // rejected stale auth_token value (it stays in the context until a real
+      // login replaces it) — only a NEW value counts as a fresh login.
+      let rejectedAuthToken = '';
+      this._logger.log('Verifying the captured session is actually alive on X (navigating to x.com/home)...');
+      let sessionAlive = false;
+      try {
+        await page.goto('https://x.com/home', {
+          waitUntil: 'domcontentloaded',
+          timeout: 30000,
+        });
+        await page.waitForTimeout(3000);
+        sessionAlive = await this._pageShowsSignedIn(page);
+        if (!sessionAlive) {
+          rejectedAuthToken = authToken;
+          this._logger.warn(
+            'Stale session detected: auth_token + ct0 exist in the profile but x.com/home renders LOGGED OUT. ' +
+              'These cookies are dead on X\'s side — NOT accepting them. Waiting for a real login...',
+          );
+        }
+      } catch (e) {
+        this._logger.warn(
+          `Could not verify session liveness (non-fatal, will still try username scrape): ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+
+      if (!sessionAlive) {
+        // Reset and keep polling for a REAL login within the remaining window.
+        authToken = '';
+        ct0 = '';
+        while (Date.now() - startTime < CAPTURE_TIMEOUT_MS) {
+          if (userClosedBrowser) {
+            throw new ServiceError(
+              'VALIDATION_ERROR',
+              'You closed the browser window before logging in. Please try again and complete the login.',
+            );
+          }
+          await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+          const cookies = await context.cookies('https://x.com');
+          for (const cookie of cookies) {
+            if (cookie.name === 'auth_token' && cookie.value && cookie.value !== rejectedAuthToken) {
+              authToken = cookie.value;
+            }
+            if (cookie.name === 'ct0' && cookie.value) {
+              ct0 = cookie.value;
+            }
+          }
+          if (authToken && ct0) {
+            this._logger.log('✓ NEW auth_token + ct0 captured after re-login');
+            break;
+          }
+          const now = Date.now();
+          if (now - lastDiagnosticLog >= DIAGNOSTIC_LOG_INTERVAL_MS) {
+            lastDiagnosticLog = now;
+            await this._logDiagnosticState(page, cookies, now - startTime);
+          }
+        }
+        if (!authToken || !ct0) {
+          await this._logFinalState(page);
+          throw new ServiceError(
+            'VALIDATION_ERROR',
+            'The session in the browser profile was stale (x.com rendered logged-out with those cookies). ' +
+              'A fresh login did not complete within the timeout. Please try again and COMPLETE the login ' +
+              'in the opened window (username + password), or use the manual cookie input fallback.',
+          );
+        }
+        // Re-verify the NEW cookies before accepting them.
+        this._logger.log('Verifying the NEW session is alive on x.com/home...');
+        try {
+          await page.goto('https://x.com/home', { waitUntil: 'domcontentloaded', timeout: 30000 });
+          await page.waitForTimeout(3000);
+          sessionAlive = await this._pageShowsSignedIn(page);
+        } catch {
+          sessionAlive = false;
+        }
+        if (!sessionAlive) {
+          await this._logFinalState(page);
+          throw new ServiceError(
+            'VALIDATION_ERROR',
+            'The new cookies still show a logged-out x.com/home — X may be blocking this browser session. ' +
+              'Try again (the persistent profile usually recovers), or paste auth_token + ct0 manually.',
+          );
+        }
+      }
+
       // Now that we have the cookies, scrape the user's @username from x.com/home.
       // The home page has a link like <a href="/neerajrawatdev"> in the side nav.
       this._logger.log('Capturing @username from x.com/home ...');
@@ -323,6 +418,29 @@ export class TwitterCaptureService {
           // ignore
         }
       }
+    }
+  }
+
+  /**
+   * v7: does the current page show a SIGNED-IN X session? True iff any of the
+   * signed-in markers is present (side-nav profile link, account-switcher
+   * chip, data-loggedin="true" root). Never throws — a probe failure returns
+   * false (the caller's liveness check then keeps waiting / fails safely).
+   *
+   * Used by the v7 stale-session guard: auth_token+ct0 being present in the
+   * profile does NOT mean the session is alive on X's servers — X can render
+   * the logged-out shell while still carrying the (dead) cookies.
+   */
+  private async _pageShowsSignedIn(page: Page): Promise<boolean> {
+    try {
+      return await page.evaluate(
+        () =>
+          !!document.querySelector('[data-testid="AppTabBar_Profile_Link"]') ||
+          !!document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]') ||
+          !!document.querySelector('[data-loggedin="true"]'),
+      );
+    } catch {
+      return false;
     }
   }
 
