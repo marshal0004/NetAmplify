@@ -324,10 +324,19 @@ export function ConnectionsView() {
       }));
       await mutate();
     } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Browser capture failed. Please try again.';
+      // The capture endpoint blocks up to 5 minutes while the user logs in
+      // in the Chromium window. A network-level failure here is almost
+      // always the dev proxy / connection dropping, NOT the capture itself
+      // (the backend capture keeps running) — say so, and tell the user to
+      // watch the backend log / retry, instead of a raw socket error.
+      const raw = err instanceof Error ? err.message : String(err);
+      const networkish =
+        /socket hang up|ECONNRESET|fetch failed|Failed to fetch|network/i.test(raw);
+      const message = networkish
+        ? 'The connection to the backend dropped while waiting for the X login to complete. ' +
+          'The capture may still have finished on the backend — check the Connections list ' +
+          '(refresh) or the backend log; if X is not Connected, click Log in with X again.'
+        : raw || 'Browser capture failed. Please try again.';
       setErrors({ global: message });
     } finally {
       setCapturingPlatform(null);

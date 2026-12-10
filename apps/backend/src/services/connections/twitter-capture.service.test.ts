@@ -1,23 +1,33 @@
 // /home/z/my-project/NetAmplify/apps/backend/src/services/connections/twitter-capture.service.test.ts
-// Vitest unit tests for the v7 stale-session guard in TwitterCaptureService.
+// Vitest unit tests for the v7/v8 session guards in TwitterCaptureService.
 //
-// The 12/10 09:54 incident (live logs): captureSession() "completed" 1 second
-// after launch — auth_token + ct0 were already in the persistent profile from
-// an earlier session, but that session was DEAD on X's side. x.com/home
-// rendered logged-out, the @username scrape failed ("using placeholder X
-// user"), and the dead cookies were stored. Every subsequent publish then
-// failed as NETWORK/"editor did not render".
+// The 12/10 09:54 incident: captureSession() "completed" 1s after launch —
+// auth_token + ct0 were already in the persistent profile from an earlier
+// session that was dead on X's side; the dead cookies were stored and every
+// publish then failed as NETWORK/"editor did not render". v7 added the
+// stale-session guard (verify x.com/home is signed-in before accepting).
 //
-// v7 adds a stale-session guard: after cookies are seen, the service verifies
-// x.com/home shows a signed-in page BEFORE accepting. If it renders
-// logged-out, the stale auth_token is rejected (the re-poll ignores its value)
-// and the service keeps waiting for a real login within the same window.
+// The 12/10 10:30 incident (browser open 5 min, never auto-closed, X never
+// showed Connected) exposed three v7 bugs, fixed in v8:
+//   1. FALSE STALE — one goto + fixed 3s sleep + one-shot probe read a
+//      not-yet-hydrated page (X's shell/title arrives in seconds; the React
+//      side-nav markers mount later) and rejected a possibly-live session.
+//      v8 polls every 500ms for up to 15s before declaring loggedOut.
+//   2. DEAD END — after the stale verdict the window stayed on /home; the
+//      user never got a login form, so no fresh auth_token was ever set and
+//      the guard waited the full 5 minutes for nothing. v8 navigates to
+//      /i/flow/login with an explicit "LOG IN NOW" instruction.
+//   3. CLOSE RACE — when the user closed the window mid-re-poll, the raw
+//      Playwright error ("browserContext.cookies: Target page, context or
+//      browser has been closed") bubbled out as an INTERNAL error. v8
+//      converts it to a clean ServiceError. (Plus: the Next.js dev proxy cut
+//      the capture request at 90s — fixed in next.config.ts, 310s.)
 //
 // Playwright is fully mocked (launchPersistentContext + context/page). The
 // mock is driven by a cookie TIMELINE: each context.cookies() call advances
-// a script clock and returns the tokens defined for that moment. Later
-// timeline steps can be held back until a given call count (visibleAfterCall)
-// to script "the user logs in later, while the re-poll is waiting".
+// a script clock and returns the tokens defined for that moment. Tests that
+// pass through the 15s liveness poll use fake Date+setTimeout timers driven
+// by advanceTimersByTimeAsync (the service's poll loops are real code).
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
@@ -101,6 +111,15 @@ function buildMock(timeline: TimelineStep[], script: PageScript) {
     url: () => 'https://x.com/home',
     title: async () => (script.homeSignedIn ? 'Home / X' : "X. It's what's happening"),
     waitForTimeout: vi.fn(async (ms: number) => { nowMs += ms; }),
+    // v8 scrape: poll for the side-nav profile link (15s in production —
+    // resolved/rejected instantly by the mock per the script's homeSignedIn).
+    waitForSelector: vi.fn(async (selector: string) => {
+      if (selector.includes('AppTabBar_Profile_Link')) {
+        if (script.homeSignedIn) return {};
+        throw new Error('timeout');
+      }
+      return {};
+    }),
     $: vi.fn(async (selector: string) => {
       if (selector.includes('AppTabBar_Profile_Link')) {
         return script.homeSignedIn
@@ -142,8 +161,8 @@ function buildMock(timeline: TimelineStep[], script: PageScript) {
   return { chromium, context, page, script };
 }
 
-/** Fixed wall-clock origin for tests that mock Date (test 3). */
-const TEST_T0 = new Date('2026-12-10T09:00:00Z').getTime();
+/** Fixed wall-clock origin for tests that mock Date (tests 3/5). */
+const TEST_T0 = new Date('2026-12-10T10:30:00Z').getTime();
 
 // vi.hoisted: runs before vi.mock factories, giving the 'playwright' mock a
 // place to find the per-test mock object (factories cannot close over plain
@@ -171,7 +190,7 @@ const __setPlaywrightMock = (m: ReturnType<typeof buildMock>) => {
   playwrightState.current = m;
 };
 
-describe('TwitterCaptureService — v7 stale-session guard', () => {
+describe('TwitterCaptureService — v7/v8 session guards', () => {
   let service: TwitterCaptureService;
 
   beforeEach(() => {
@@ -194,13 +213,21 @@ describe('TwitterCaptureService — v7 stale-session guard', () => {
     expect(result.ct0).toBe('e'.repeat(32));
     expect(result.username).toBe('neerajrawatdev');
     expect(mock.context.close).toHaveBeenCalled();
+    // No stale path taken: exactly ONE navigation to /i/flow/login (the
+    // initial one) — never a second one after a stale verdict.
+    const loginGotos = mock.page.goto.mock.calls.filter(
+      (c: any[]) => c[0] === 'https://x.com/i/flow/login',
+    );
+    expect(loginGotos).toHaveLength(1);
   });
 
-  it('the 12/10 09:54 incident: stale cookies + logged-out /home → REJECTED; a later real login is accepted', async () => {
+  it('the 12/10 09:54 incident: stale cookies + logged-out /home → REJECTED, login page opened, later real login accepted', async () => {
     // auth_token/ct0 present from t=0 (the dead profile session), /home
-    // renders logged-out. The guard must reject it and keep waiting; the
-    // fresh token appears at t=20s (visible only from cookies() call #2 —
-    // i.e. after the guard has already rejected the stale one).
+    // renders logged-out for the FIRST liveness check; the fresh token
+    // appears at t=20s (visible only from cookies() call #2 — i.e. after the
+    // guard has already rejected the stale one).
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] });
+    vi.setSystemTime(TEST_T0);
     const stale = 'd'.repeat(40);
     const fresh = 'f'.repeat(40);
     const mock = buildMock(
@@ -221,14 +248,23 @@ describe('TwitterCaptureService — v7 stale-session guard', () => {
       return list;
     });
     __setPlaywrightMock(mock);
-    const result = await service.captureSession();
+    const promise = service.captureSession();
+    // Drive through: 15s liveness poll → 2s re-poll wait → re-verify probe.
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await promise;
     expect(result.authToken).toBe(fresh);
     expect(result.authToken).not.toBe(stale);
     expect(result.username).toBe('neerajrawatdev');
+    // v8 fix #2: after the stale verdict, the window must be taken to the
+    // login flow — on /home the user would stare at a logged-out shell.
+    expect(mock.page.goto).toHaveBeenCalledWith(
+      'https://x.com/i/flow/login',
+      expect.anything(),
+    );
   });
 
   it('stale cookies + the user never re-logs-in → fails with a clear stale-session message (dead cookies NOT stored)', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] });
     vi.setSystemTime(TEST_T0);
     const mock = buildMock(
       [
@@ -240,12 +276,28 @@ describe('TwitterCaptureService — v7 stale-session guard', () => {
       { homeSignedIn: false },
     );
     __setPlaywrightMock(mock);
-    await expect(service.captureSession()).rejects.toThrow(
+    const promise = service.captureSession();
+    // Attach the catch handler immediately (timer-driven rejection).
+    const settled = promise.catch((e: unknown) => e);
+    // Drive through the 15s liveness poll; the re-poll loop then sees the
+    // expired clock and throws.
+    await vi.advanceTimersByTimeAsync(400_000);
+    const outcome = await settled;
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toMatch(
       /stale|fresh login did not complete|logged-out/i,
+    );
+    // v8 fix #2: the login page must have been opened for the user.
+    expect(mock.page.goto).toHaveBeenCalledWith(
+      'https://x.com/i/flow/login',
+      expect.anything(),
     );
   });
 
-  it('probe failure (first /home navigation error) is non-fatal: same valid cookies are re-observed and accepted', async () => {
+  it('probe failure (first /home navigation error) is non-fatal: same valid cookies are accepted', async () => {
+    // v8 makes liveness a tri-state: 'unavailable' must NOT be treated as
+    // stale (v7 logged "non-fatal" and then did the opposite — dead-ended
+    // into the 5-min re-poll).
     const mock = buildMock(
       [
         { atMs: 0 },
@@ -257,5 +309,37 @@ describe('TwitterCaptureService — v7 stale-session guard', () => {
     const result = await service.captureSession();
     expect(result.authToken).toBe('f'.repeat(40));
     expect(result.username).toBe('neerajrawatdev');
+  });
+
+  it('v8 fix #3: user closes the window mid-re-poll → clean "closed the browser window" error, not raw Playwright', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] });
+    vi.setSystemTime(TEST_T0);
+    const stale = 'd'.repeat(40);
+    const mock = buildMock(
+      [{ atMs: 0, auth_token: stale, ct0: 'e'.repeat(32) }],
+      { homeSignedIn: false },
+    );
+    // On the first re-poll cookies() call (call #2 overall), the context is
+    // already closed — the exact 10:30:31 production race.
+    const origCookies = mock.context.cookies;
+    let calls = 0;
+    mock.context.cookies = vi.fn(async () => {
+      calls += 1;
+      if (calls >= 2) {
+        throw new Error(
+          'browserContext.cookies: Target page, context or browser has been closed',
+        );
+      }
+      return origCookies();
+    });
+    __setPlaywrightMock(mock);
+    const promise = service.captureSession();
+    // Attach the catch handler immediately so the timer-driven rejection is
+    // never unhandled; drive through the 15s liveness poll + first re-poll.
+    const settled = promise.catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const outcome = await settled;
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toMatch(/closed the browser window/i);
   });
 });

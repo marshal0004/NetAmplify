@@ -222,44 +222,76 @@ export class TwitterCaptureService {
         );
       }
 
-      // v7: STALE-SESSION GUARD. The 12/10 09:54 incident: the capture
-      // "completed" 1s after launch because the persistent profile already
-      // contained auth_token + ct0 from an EARLIER session — but that session
-      // was dead on X's side (home rendered logged-out, username scrape
-      // failed, placeholder "X user" was stored). Every subsequent publish
-      // then failed as NETWORK/editor-not-rendering. Cookies present in the
-      // profile ≠ session alive on X's servers. Verify BEFORE accepting:
-      // navigate to /home and require a signed-in page. If it renders
-      // logged-out, the stored cookies are stale — reject them and keep
-      // waiting for the user to actually log in (within the same 5-min
-      // window), instead of accepting dead cookies. The re-poll ignores the
-      // rejected stale auth_token value (it stays in the context until a real
-      // login replaces it) — only a NEW value counts as a fresh login.
-      let rejectedAuthToken = '';
+      // v8: STALE-SESSION GUARD (tri-state). The 12/10 09:54 incident: the
+      // capture "completed" 1s after launch because the persistent profile
+      // already contained auth_token + ct0 from an EARLIER session that was
+      // dead on X's side. Cookies present in the profile ≠ session alive on
+      // X's servers, so we verify x.com/home actually renders signed-in
+      // BEFORE accepting them.
+      //
+      // The v7 guard had three production bugs, all visible in the 12/10
+      // 10:30 log (browser open 5 min, never auto-closed, never connected):
+      //   1. FALSE STALE: one goto + fixed 3s sleep + one-shot probe. X's
+      //      title ("Home / X") arrives from server HTML in seconds, but the
+      //      React side-nav markers (our only signed-in evidence) mount
+      //      later — the poll at 6s..296s kept showing the SAME logged-in
+      //      page while the guard had already rejected it at 3s. v8 polls
+      //      every 500ms for up to 15s.
+      //   2. DEAD END: after the stale verdict the window stayed on /home —
+      //      the user never got a login form, so no fresh auth_token was
+      //      ever set and the guard waited the full 5 minutes for nothing.
+      //      v8 navigates back to /i/flow/login and logs an explicit
+      //      "LOG IN NOW" instruction.
+      //   3. PROBE-FAILURE CONTRADICTION: the v7 catch logged "non-fatal,
+      //      will still try username scrape" and then did the exact opposite
+      //      (fell into the 5-min re-poll). v8 makes 'unavailable' a real
+      //      tri-state that proceeds to the scrape — the publish-time guard
+      //      (adapter) remains the second line of defense.
       this._logger.log('Verifying the captured session is actually alive on X (navigating to x.com/home)...');
-      let sessionAlive = false;
-      try {
-        await page.goto('https://x.com/home', {
-          waitUntil: 'domcontentloaded',
-          timeout: 30000,
-        });
-        await page.waitForTimeout(3000);
-        sessionAlive = await this._pageShowsSignedIn(page);
-        if (!sessionAlive) {
-          rejectedAuthToken = authToken;
-          this._logger.warn(
-            'Stale session detected: auth_token + ct0 exist in the profile but x.com/home renders LOGGED OUT. ' +
-              'These cookies are dead on X\'s side — NOT accepting them. Waiting for a real login...',
-          );
-        }
-      } catch (e) {
+      let rejectedAuthToken = '';
+      const liveness = await this._verifySessionAlive(page);
+
+      if (liveness === 'unavailable') {
+        // Navigation/probe failed — do NOT guess 'stale' (that would dead-end
+        // a possibly-live session, v7 bug #3). Proceed; the publish-time
+        // guard still checks the session before posting.
         this._logger.warn(
-          `Could not verify session liveness (non-fatal, will still try username scrape): ${e instanceof Error ? e.message : String(e)}`,
+          'Could not verify session liveness (navigation/probe failed) — non-fatal. ' +
+            'Proceeding to the username scrape; the publish-time session guard remains the backstop.',
         );
       }
 
-      if (!sessionAlive) {
+      if (liveness === 'loggedOut') {
+        rejectedAuthToken = authToken;
+        this._logger.warn(
+          'Stale session detected: auth_token + ct0 exist in the profile but x.com/home shows no ' +
+            'signed-in markers after 15s. These cookies are dead on X\'s side — NOT accepting them. ' +
+            'Opening the login page...',
+        );
+        // v8 fix #2: take the user to the login flow — on /home they would
+        // stare at a logged-out shell with no form (the exact dead end of the
+        // 12/10 10:30 incident).
+        try {
+          await page.goto('https://x.com/i/flow/login', {
+            waitUntil: 'domcontentloaded',
+            timeout: 30000,
+          });
+          this._logger.warn(
+            '>>> ACTION REQUIRED: the previous X session in this browser profile was STALE. ' +
+              'Please LOG IN NOW in the Chromium window (username + password recommended; Google SSO ' +
+              'is more aggressively blocked). The capture completes automatically once X sets a fresh auth_token.',
+          );
+        } catch (e) {
+          this._logger.warn(
+            `Could not navigate back to the login page (${e instanceof Error ? e.message : String(e)}) — ` +
+              'use the Sign-in button in the window.',
+          );
+        }
+
         // Reset and keep polling for a REAL login within the remaining window.
+        // The re-poll ignores the rejected stale auth_token value (it stays in
+        // the context until a real login replaces it) — only a NEW value
+        // counts as a fresh login.
         authToken = '';
         ct0 = '';
         while (Date.now() - startTime < CAPTURE_TIMEOUT_MS) {
@@ -270,7 +302,7 @@ export class TwitterCaptureService {
             );
           }
           await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-          const cookies = await context.cookies('https://x.com');
+          const cookies = await this._pollCookies(context);
           for (const cookie of cookies) {
             if (cookie.name === 'auth_token' && cookie.value && cookie.value !== rejectedAuthToken) {
               authToken = cookie.value;
@@ -300,14 +332,8 @@ export class TwitterCaptureService {
         }
         // Re-verify the NEW cookies before accepting them.
         this._logger.log('Verifying the NEW session is alive on x.com/home...');
-        try {
-          await page.goto('https://x.com/home', { waitUntil: 'domcontentloaded', timeout: 30000 });
-          await page.waitForTimeout(3000);
-          sessionAlive = await this._pageShowsSignedIn(page);
-        } catch {
-          sessionAlive = false;
-        }
-        if (!sessionAlive) {
+        const recheck = await this._verifySessionAlive(page);
+        if (recheck === 'loggedOut') {
           await this._logFinalState(page);
           throw new ServiceError(
             'VALIDATION_ERROR',
@@ -328,8 +354,13 @@ export class TwitterCaptureService {
           waitUntil: 'domcontentloaded',
           timeout: 30000,
         });
-        // Wait a bit for the page to render the side nav
-        await page.waitForTimeout(3000);
+        // v8: the side nav is React-rendered and mounts after the HTML shell
+        // — poll for it instead of a fixed 3s sleep (the 09:54 incident's
+        // "Could not scrape @username" was this same hydration race: the
+        // profile link exists but had not mounted at scrape time).
+        await page
+          .waitForSelector('a[data-testid="AppTabBar_Profile_Link"]', { timeout: 15_000 })
+          .catch(() => { /* fall through to the switcher / placeholder */ });
 
         const usernameSelectors = [
           // Primary: the side nav profile link
@@ -422,12 +453,74 @@ export class TwitterCaptureService {
   }
 
   /**
+   * v8: verify the browser session is actually alive — navigate to
+   * x.com/home and wait for the signed-in React markers to mount.
+   *
+   * Returns:
+   *   'alive'       — signed-in markers present (accept the cookies)
+   *   'loggedOut'   — page settled with NO signed-in markers after 15s
+   *                   (dead session — reject the cookies)
+   *   'unavailable' — navigation or probing failed (do NOT guess; the
+   *                   publish-time session guard remains the backstop)
+   *
+   * The v7 bug (12/10 10:30 log): one goto + fixed 3s sleep + one-shot
+   * probe. X's shell HTML (title "Home / X") arrives in seconds, but the
+   * React side-nav markers mount later — the one-shot probe at 3s read a
+   * not-yet-hydrated page and rejected a possibly-live session (the poll
+   * diagnostics kept showing the logged-in page for the next 5 minutes).
+   * v8 polls every 500ms for up to 15s, and only returns 'loggedOut' once
+   * the page has settled without markers.
+   */
+  private async _verifySessionAlive(page: Page): Promise<'alive' | 'loggedOut' | 'unavailable'> {
+    try {
+      await page.goto('https://x.com/home', {
+        waitUntil: 'domcontentloaded',
+        timeout: 30000,
+      });
+    } catch (e) {
+      this._logger.warn(
+        `_verifySessionAlive: navigation to x.com/home failed (${e instanceof Error ? e.message : String(e)})`,
+      );
+      return 'unavailable';
+    }
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      if (await this._pageShowsSignedIn(page)) return 'alive';
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return 'loggedOut';
+  }
+
+  /**
+   * v8: read the x.com cookies from the context, converting the
+   * close-race into a clean ServiceError. The 12/10 10:30:31 log showed the
+   * raw Playwright error bubbling out ("browserContext.cookies: Target page,
+   * context or browser has been closed") — the re-poll was about to check
+   * `userClosedBrowser`, but context.cookies() throws first, and the generic
+   * INTERNAL wrap turns it into an unhelpful message for the user.
+   */
+  private async _pollCookies(context: BrowserContext): Promise<Cookie[]> {
+    try {
+      return await context.cookies('https://x.com');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/Target page, context or browser has been closed|Browser has been closed|Target closed/i.test(msg)) {
+        throw new ServiceError(
+          'VALIDATION_ERROR',
+          'You closed the browser window before the login completed. Please try again and complete the login.',
+        );
+      }
+      throw e;
+    }
+  }
+
+  /**
    * v7: does the current page show a SIGNED-IN X session? True iff any of the
    * signed-in markers is present (side-nav profile link, account-switcher
    * chip, data-loggedin="true" root). Never throws — a probe failure returns
    * false (the caller's liveness check then keeps waiting / fails safely).
    *
-   * Used by the v7 stale-session guard: auth_token+ct0 being present in the
+   * Used by the v8 session guard: auth_token+ct0 being present in the
    * profile does NOT mean the session is alive on X's servers — X can render
    * the logged-out shell while still carrying the (dead) cookies.
    */
