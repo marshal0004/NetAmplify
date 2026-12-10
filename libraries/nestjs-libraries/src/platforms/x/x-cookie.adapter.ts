@@ -292,6 +292,13 @@ export class XCookieAdapter implements PlatformAdapter {
       // where it was (only its installation moves earlier).
       const mediaUploadEvents: MediaUploadEvent[] = [];
       const captureT0 = Date.now();
+      // v12 diag: JS/page errors + failed subresource loads. The 4:10 PM
+      // incident: HTTP 200 on compose, no login redirect, title "Home / X",
+      // yet testidCount=2 / scriptCount=6 / no #react-root — X's app JS
+      // essentially never ran. These two arrays record WHY at the moment of
+      // failure (console errors, 4xx/0-status subresource loads).
+      const pageErrors: string[] = [];
+      const failedLoads: { url: string; status: number }[] = [];
       const createTweetCaptureRef: { current: { status: number; body: string | null } | null } = {
         current: null,
       };
@@ -299,7 +306,7 @@ export class XCookieAdapter implements PlatformAdapter {
       // fresh page of the retry loop) can flip it — the submit paths below
       // read it through the same object.
       const createTweetRequestObservedRef: { current: boolean } = { current: false };
-      this._installCapture(page, mediaUploadEvents, captureT0, createTweetCaptureRef, createTweetRequestObservedRef);
+      this._installCapture(page, mediaUploadEvents, captureT0, createTweetCaptureRef, createTweetRequestObservedRef, { pageErrors, failedLoads });
 
       // --- v6: navigate with edge-block detection. ---
       // The 12/10/2026 incident: X's edge intermittently serves HTTP 403 with
@@ -369,11 +376,11 @@ export class XCookieAdapter implements PlatformAdapter {
             // re-installed — they live on the page object, which is replaced.
             try { await page.close(); } catch { /* closing best-effort */ }
             page = await context.newPage();
-            this._installCapture(page, mediaUploadEvents, captureT0, createTweetCaptureRef);
+            this._installCapture(page, mediaUploadEvents, captureT0, createTweetCaptureRef, { current: false }, { pageErrors, failedLoads });
             continue;
           }
           // Final attempt also 4xx — dump diagnostics and fail with REAL evidence.
-          await this._dumpFailureDiagnostics(page, null, false, mediaUploadEvents);
+          await this._dumpFailureDiagnostics(page, null, false, mediaUploadEvents, { pageErrors, failedLoads });
           throw new PublishError(
             'NETWORK',
             `X served HTTP ${status} on x.com/compose/post with an empty page ` +
@@ -419,7 +426,7 @@ export class XCookieAdapter implements PlatformAdapter {
           // classify AUTH when the logged-out signature is present, so the
           // worker revokes the connection + tells the user to reconnect
           // instead of retrying.
-          await this._dumpFailureDiagnostics(page, null, false, mediaUploadEvents);
+          await this._dumpFailureDiagnostics(page, null, false, mediaUploadEvents, { pageErrors, failedLoads });
           const finalUrl = page.url();
           if (finalUrl.includes('login') || finalUrl.includes('flow/login')) {
             throw new PublishError(
@@ -631,7 +638,7 @@ export class XCookieAdapter implements PlatformAdapter {
             this._logger.error(
               `X media upload FAILED before submit — ${reason}. Pipeline: ${summary}`,
             );
-            await this._dumpFailureDiagnostics(page, createTweetCaptureRef.current, false, mediaUploadEvents);
+            await this._dumpFailureDiagnostics(page, createTweetCaptureRef.current, false, mediaUploadEvents, { pageErrors, failedLoads });
             throw new PublishError(
               'NETWORK',
               `X rejected the media upload before the tweet was submitted — ${reason}. No tweet was posted (safe to retry). Pipeline evidence: ${summary}`,
@@ -659,7 +666,7 @@ export class XCookieAdapter implements PlatformAdapter {
               this._logger.error(
                 `X media upload did not complete within ${(uploadWindowMs / 1000).toFixed(0)}s — still ${gateState.state}. Pipeline: ${summary}`,
               );
-              await this._dumpFailureDiagnostics(page, createTweetCaptureRef.current, false, mediaUploadEvents);
+              await this._dumpFailureDiagnostics(page, createTweetCaptureRef.current, false, mediaUploadEvents, { pageErrors, failedLoads });
               throw new PublishError(
                 'NETWORK',
                 `X's server-side media upload did not complete within ${(uploadWindowMs / 1000).toFixed(0)}s (${mediaBytes} bytes) — still ${gateState.state}. No tweet was posted (safe to retry). Pipeline evidence: ${summary}`,
@@ -1468,14 +1475,60 @@ export class XCookieAdapter implements PlatformAdapter {
    * CreateTweet exchange (status + body) is captured for classification.
    * Best-effort throughout — a capture failure must never break the publish.
    */
+  // v12 diag: console/page errors and failed loads are recorded so the
+  // failure dump can answer "why did X's app JS never run" at the moment of
+  // failure. Kept as a separate param object — callers that don't care
+  // (older call sites) pass nothing and nothing changes for them.
   private _installCapture(
     page: any,
     mediaUploadEvents: MediaUploadEvent[],
     captureT0: number,
     createTweetCaptureRef: { current: { status: number; body: string | null } | null },
     createTweetRequestObservedRef: { current: boolean } = { current: false },
+    diagRefs?: { pageErrors?: string[]; failedLoads?: { url: string; status: number }[] },
   ): void {
     try {
+      // v12 diag: uncaught JS errors on the page — a JS bundle that crashes
+      // on load leaves the shell rendered but the app unmounted.
+      if (diagRefs?.pageErrors) {
+        page.on('pageerror', (err: any) => {
+          try {
+            diagRefs.pageErrors.push(String(err?.message || err).slice(0, 300));
+          } catch { /* best-effort */ }
+        });
+        page.on('console', (msg: any) => {
+          try {
+            if (msg?.type() === 'error') {
+              const text = (msg.text?.() || '').slice(0, 300);
+              if (text) diagRefs.pageErrors.push(`console.error: ${text}`);
+            }
+          } catch { /* best-effort */ }
+        });
+      }
+      // v12 diag: subresource loads that failed (network error or 4xx/5xx).
+      // scriptCount=6 with no #react-root + testidCount=2 is exactly what a
+      // page whose main bundles failed to load/executed-then-crashed looks like.
+      if (diagRefs?.failedLoads) {
+        page.on('requestfailed', (req: any) => {
+          try {
+            diagRefs.failedLoads.push({
+              url: req.url().slice(0, 200),
+              status: req.failure()?.errorText ? -1 : 0, // -1 = network-level failure
+            });
+          } catch { /* best-effort */ }
+        });
+        page.on('response', (resp: any) => {
+          try {
+            const s = resp.status();
+            const u = resp.url() || '';
+            // Only subresources (not the main document — that is handled by
+            // the nav loop) and only failures.
+            if (s >= 400 && !/\.x\.com\/(compose|home)/.test(u)) {
+              diagRefs.failedLoads.push({ url: u.slice(0, 200), status: s });
+            }
+          } catch { /* best-effort */ }
+        });
+      }
       page.on('request', (req: any) => {
         try {
           const url = req.url();
@@ -1550,6 +1603,7 @@ export class XCookieAdapter implements PlatformAdapter {
     capture: { status: number; body: string | null } | null,
     toastSeen: boolean,
     mediaUploadEvents?: MediaUploadEvent[],
+    diagRefs?: { pageErrors?: string[]; failedLoads?: { url: string; status: number }[] },
   ): Promise<void> {
     try {
       let apiDetail = '';
@@ -1610,7 +1664,11 @@ export class XCookieAdapter implements PlatformAdapter {
       this._logger.warn(
         `X publish failed${toastSeen ? ' (after toast)' : ''} — diagnostics: ${
           diag ? JSON.stringify(diag) : 'page unavailable'
-        }${pipelineDetail}${apiDetail}`,
+        }${pipelineDetail}${apiDetail}` +
+          // v12 diag: console/page errors and failed loads — the missing
+          // "why did the app JS never run" evidence for the 4:10 PM incident.
+          `${diagRefs?.pageErrors?.length ? ` | pageErrors(${diagRefs.pageErrors.length}): ${JSON.stringify(diagRefs.pageErrors.slice(0, 5))}` : ''}` +
+          `${diagRefs?.failedLoads?.length ? ` | failedLoads(${diagRefs.failedLoads.length}): ${JSON.stringify(diagRefs.failedLoads.slice(0, 10))}` : ''}`,
       );
       try {
         await page.screenshot({ path: `/tmp/x-publish-failure-${Date.now()}.png` });
