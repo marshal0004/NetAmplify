@@ -229,7 +229,7 @@ export class XCookieAdapter implements PlatformAdapter {
     // Kill-switch: X_PUBLISH_API_FIRST=0 restores the old behavior.
     if (process.env.X_PUBLISH_API_FIRST !== '0') {
       try {
-        const media = this._readMediaForApi(formatted);
+        const media = await this._readMediaForApi(formatted);
         const result = await postTweetViaGraphQL(
           { authToken: creds.authToken, ct0: creds.ct0 },
           tweetText,
@@ -1514,7 +1514,26 @@ export class XCookieAdapter implements PlatformAdapter {
    * DOM path attaching nothing — and the DOM fallback still gets a chance
    * with the file).
    */
-  private _readMediaForApi(formatted: FormattedPost): { buffer: Buffer; mimeType: string } | null {
+  /**
+   * Resolve the tweet's media attachment for the API-first path.
+   *
+   * Two sources, in order:
+   *   1. Local /uploads file (readLocalUploadFile) — the local-storage
+   *      provider's uploads.
+   *   2. EXTERNAL http(s) URL — fetched over the network. This is the
+   *      12/11 11:17 AM incident: Supabase-storage deployments save uploads
+   *      as absolute https URLs, and this method previously returned null
+   *      for every non-local URL (a stale comment even claimed "fetch it
+   *      (best-effort)" — no fetch existed). Media only worked on the
+   *      DOM/browser path, which does its own fetch; the API-first path
+   *      silently tweeted text-only.
+   *
+   * Every outcome is logged (v15.1): missing option / local read / external
+   * fetch ok / fetch failed / unexpected throw.
+   */
+  private async _readMediaForApi(
+    formatted: FormattedPost,
+  ): Promise<{ buffer: Buffer; mimeType: string } | null> {
     try {
       const opts = (formatted.options ?? {}) as XPublishOptions;
       const mediaUrl: string | undefined =
@@ -1532,26 +1551,79 @@ export class XCookieAdapter implements PlatformAdapter {
         );
         return null;
       }
-      const local = readLocalUploadFile(mediaUrl);
-      if (local) {
+
+      const mimeTypeFromExt = (): string => {
         const ext = mediaUrl.split(/[?#]/)[0].split('.').pop()?.toLowerCase() ?? '';
-        const mimeType =
+        return (
           ext === 'mp4' ? 'video/mp4'
           : ext === 'mov' ? 'video/quicktime'
           : ext === 'webm' ? 'video/webm'
           : ext === 'gif' ? 'image/gif'
           : ext === 'png' ? 'image/png'
           : ext === 'webp' ? 'image/webp'
-          : 'image/jpeg';
+          : 'image/jpeg'
+        );
+      };
+
+      // 1) Local /uploads file
+      const local = readLocalUploadFile(mediaUrl);
+      if (local) {
+        const mimeType = mimeTypeFromExt();
         this._logger.log(
           `X media: read ${local.length}B from disk (${mediaUrl}, ${mimeType}) — it WILL be uploaded with the tweet`,
         );
         return { buffer: local, mimeType };
       }
-      // External URL: fetch it (best-effort; failure → null → text-only).
+
+      // 2) External http(s) URL — fetch it (was: silent null).
+      if (/^https?:\/\//i.test(mediaUrl)) {
+        const MAX_BYTES = 50 * 1024 * 1024; // mirrors the upload controller's 50MB cap
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30_000);
+        try {
+          const resp = await fetch(mediaUrl, {
+            signal: controller.signal,
+            // Supabase/S3/CDN front-ends sometimes 403 bot-looking UAs.
+            headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
+          });
+          if (!resp.ok) {
+            this._logger.warn(
+              `X media: fetch of ${mediaUrl} failed (HTTP ${resp.status}) — tweet will be TEXT-ONLY`,
+            );
+            return null;
+          }
+          const declaredType = resp.headers.get('content-type')?.split(';')[0].trim() ?? '';
+          const buffer = Buffer.from(await resp.arrayBuffer());
+          if (buffer.length === 0) {
+            this._logger.warn(
+              `X media: fetch of ${mediaUrl} returned 0 bytes — tweet will be TEXT-ONLY`,
+            );
+            return null;
+          }
+          if (buffer.length > MAX_BYTES) {
+            this._logger.warn(
+              `X media: fetched ${buffer.length}B from ${mediaUrl} — over the ${MAX_BYTES}B cap, tweet will be TEXT-ONLY`,
+            );
+            return null;
+          }
+          // Trust the server's content-type when it is a real media type;
+          // otherwise fall back to the extension (some object stores serve
+          // application/octet-stream for images).
+          const mimeType =
+            /^(image\/|video\/)/.test(declaredType) ? declaredType : mimeTypeFromExt();
+          this._logger.log(
+            `X media: fetched ${buffer.length}B from ${mediaUrl} (${mimeType}) — it WILL be uploaded with the tweet`,
+          );
+          return { buffer, mimeType };
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+
+      // Neither a local /uploads path nor an http(s) URL (e.g. a malformed
+      // stored value) — name it loudly.
       this._logger.warn(
-        `X media: ${mediaUrl} is not a readable local /uploads file — tweet will be TEXT-ONLY. ` +
-          'Check the file exists in UPLOADS_DIR and the URL is a relative /uploads/<name> path.',
+        `X media: ${mediaUrl} is neither a readable local /uploads file nor a fetchable http(s) URL — tweet will be TEXT-ONLY`,
       );
       return null;
     } catch (e) {
