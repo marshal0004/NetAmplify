@@ -1182,14 +1182,20 @@ describe('publish() — v7 dead session (HTTP 200 logged-out compose shell)', ()
     }
   });
 
-  it('the 12/10 16:29 incident: HTTP 200 + console "403 fetching the script" → AUTH (X denied the app to this session), not NETWORK+retries', async () => {
+  it('the 12/10 16:29 incident (v16 reclassification): HTTP 200 + console "403 fetching the script" → NETWORK (web-app block, NOT a cookie failure), never AUTH, connection never revoked', async () => {
     // Live signature (captured with the v12 diagnostics): navigation HTTP 200,
     // URL stays /compose/post, title "Home / X", session-recognized shell
     // (Trending in India, Who to follow), testidCount=2, no #react-root —
     // and 3 console errors: "A bad HTTP response code (403) was received
     // when fetching the script." X's edge 403s the app JS bundles, so the
-    // React app never boots and the compose editor cannot exist. The old
-    // code burned 3×30s retries on a case that can never succeed on retry.
+    // React app never boots and the compose editor cannot exist.
+    //
+    // v13 classified this AUTH — and the worker's AUTH branch called
+    // markRevoked(), so the user's X connection was revoked after EVERY
+    // failed publish ("why do I have to reconnect every time", 12/11). The
+    // cookies were healthy throughout: the same session's v1.1 media upload
+    // succeeded seconds earlier in the same publish attempt. v16: NETWORK —
+    // the worker retries and NEVER touches the connection.
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       mockPlaywrightV7({ scriptBlocked: true, postButtonEnabled: false });
@@ -1198,14 +1204,13 @@ describe('publish() — v7 dead session (HTTP 200 logged-out compose shell)', ()
       try {
         await promise;
       } catch (e: any) {
-        // The core assertion: AUTH — non-retryable (PublishError.retryable
-        // is only RATE/NETWORK), so the worker stops futile retries and the
-        // message tells the user to refresh the session.
-        expect(e.errorClass).toBe('AUTH');
-        expect((e as any).retryable).toBe(false);
-        expect(e.message).toMatch(/403 on the app's JavaScript bundles|app never booted/i);
-        expect(e.message).toMatch(/Retrying cannot succeed|refreshed/i);
-        expect(e.message).not.toMatch(/a retry has a real chance/i);
+        // The core assertion: NETWORK — retryable, so the worker re-queues
+        // and, critically, does NOT markRevoked the connection.
+        expect(e.errorClass).toBe('NETWORK');
+        expect((e as any).retryable).toBe(true);
+        expect(e.message).toMatch(/403 on the app's JavaScript bundles|web app never booted/i);
+        expect(e.message).toMatch(/NOT a cookie problem|connection is NOT revoked/i);
+        expect(e.message).not.toMatch(/Retrying cannot succeed/i);
         expect(e.message).not.toMatch(/did not render within 30s/i);
       }
     } finally {

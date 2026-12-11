@@ -506,31 +506,43 @@ export class XCookieAdapter implements PlatformAdapter {
                 `(re-capture validates the session is live before accepting it).`,
             );
           }
-          // v13: the "editor did not render" case finally has a verbatim
+          // v13→v16: the "editor did not render" case has a verbatim
           // explanation (captured 12/10 16:29): the page loads HTTP 200 with
           // the session-recognized shell, but X's edge returns 403 on the app
           // JavaScript bundles — console records "A bad HTTP response code
           // (403) was received when fetching the script". The compose editor
           // is a React component: if the app JS never loads, no selector can
-          // ever appear and NO retry can succeed. This is X refusing the app
-          // to this session (A/B sandbox probes on 12/10 proved the same
-          // browser config gets clean 200s), so the only lever is the
-          // session itself. Classify AUTH: non-retryable, tells the user to
-          // reconnect instead of burning 3 futile 30s attempts.
+          // ever appear.
+          //
+          // v16 RECLASSIFICATION — the 12/11 "why do I have to reconnect
+          // every time" incident. v13 classified this as AUTH, and the
+          // worker's AUTH branch calls markRevoked() — which revoked the
+          // user's X connection after EVERY failed test. But this failure
+          // says nothing about the cookies: it is X's edge refusing to serve
+          // the WEB APP to this IP. Proof, twice in one day: (a) the same
+          // session's media upload via the v1.1 API succeeded seconds
+          // earlier in the same publish attempt (INIT/APPEND/FINALIZE all
+          // 200), (b) Auto-Capture re-validation immediately after "revoked"
+          // accepted the same cookies as live. The cookies were healthy
+          // every time; the revoke was a false positive that forced the
+          // user to re-capture after every single test. Classify NETWORK
+          // instead: the worker retries and NEVER touches the connection.
+          // (The API-first path still carries the actual publish; the DOM
+          // path is only a fallback, so this only affects the fallback.)
           const scriptBlockErrors = (pageErrors || []).filter(
             (p) => p.includes('403') && p.includes('fetching the script'),
           );
           if (scriptBlockErrors.length > 0) {
             throw new PublishError(
-              'AUTH',
+              'NETWORK',
               `X served the page (HTTP 200) but returned 403 on the app's JavaScript bundles ` +
-                `(${scriptBlockErrors.length} blocked) — the X app never booted, so the compose ` +
-                `editor cannot exist. This is X denying the app to THIS session, not a network issue ` +
-                `and not a timing race. Retrying cannot succeed — the session needs to be refreshed. ` +
-                `Nothing was typed, nothing was attached, no tweet was posted. ` +
-                `Fix: Disconnect the X connection and re-run Auto-Capture. If the block persists on ` +
-                `a fresh session, the account or IP is flagged by X — wait or switch network; and ` +
-                `plan the move to the official X API for reliable posting.`,
+                `(${scriptBlockErrors.length} blocked) — the X web app never booted, so the compose ` +
+                `editor cannot exist in this browser run. This is X's edge refusing the web app to ` +
+                `this IP/session — it is NOT a cookie problem: the same session's media upload via ` +
+                `the v1.1 API succeeded seconds earlier in this same publish attempt, so the cookies ` +
+                `are valid and the connection is NOT revoked. Retrying the publish (which prefers the ` +
+                `API-first path and may not need the browser at all) has a real chance. ` +
+                `If it keeps failing, switch network or move posting to the official X API.`,
             );
           }
           throw new PublishError(
