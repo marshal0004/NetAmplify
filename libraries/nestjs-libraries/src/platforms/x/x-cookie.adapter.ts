@@ -1519,7 +1519,19 @@ export class XCookieAdapter implements PlatformAdapter {
       const opts = (formatted.options ?? {}) as XPublishOptions;
       const mediaUrl: string | undefined =
         (opts as any).imageUrl || (opts as any).videoUrl || (formatted as any).mediaUrl;
-      if (!mediaUrl) return null;
+      if (!mediaUrl) {
+        // The 12/11 "image not posted, no error logs" incident: this method
+        // failed SILENTLY on every path (missing option → null, unreadable
+        // file → null, exception → swallowed). Log every outcome so the next
+        // incident shows exactly where media was dropped.
+        this._logger.warn(
+          'X media: no imageUrl/videoUrl option reached the adapter — the tweet will be TEXT-ONLY. ' +
+            '(formatted.options keys: ' +
+            Object.keys(formatted.options ?? {}).join(', ') +
+            ')',
+        );
+        return null;
+      }
       const local = readLocalUploadFile(mediaUrl);
       if (local) {
         const ext = mediaUrl.split(/[?#]/)[0].split('.').pop()?.toLowerCase() ?? '';
@@ -1531,11 +1543,21 @@ export class XCookieAdapter implements PlatformAdapter {
           : ext === 'png' ? 'image/png'
           : ext === 'webp' ? 'image/webp'
           : 'image/jpeg';
+        this._logger.log(
+          `X media: read ${local.length}B from disk (${mediaUrl}, ${mimeType}) — it WILL be uploaded with the tweet`,
+        );
         return { buffer: local, mimeType };
       }
       // External URL: fetch it (best-effort; failure → null → text-only).
+      this._logger.warn(
+        `X media: ${mediaUrl} is not a readable local /uploads file — tweet will be TEXT-ONLY. ` +
+          'Check the file exists in UPLOADS_DIR and the URL is a relative /uploads/<name> path.',
+      );
       return null;
-    } catch {
+    } catch (e) {
+      this._logger.warn(
+        `X media: _readMediaForApi threw (${e instanceof Error ? e.message : String(e)}) — tweet will be TEXT-ONLY`,
+      );
       return null;
     }
   }
