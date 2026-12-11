@@ -357,7 +357,18 @@ async function uploadMediaViaV11(
   const initRes = await f(`${endpoint}?${initParams}`, { method: 'POST', headers: baseHeaders });
   const initText = await initRes.text();
   if (!initRes.ok) throw new XApiError(initRes.status, initText, endpoint, 'media INIT');
-  const mediaId = JSON.parse(initText).media_id;
+  // v15.4: X's INIT response carries the id BOTH ways — media_id (a bare
+  // JSON NUMBER) and media_id_string (the exact digits). At 19 digits the
+  // number exceeds double precision (2^53), so JSON.parse silently rounds
+  // it: the 12/11 11:57 incident logged a media_id ending …245800 while X
+  // had created …245824 — 24 adrift. Every APPEND/FINALIZE/STATUS then
+  // looked up an id X never issued → HTTP 404 code 34 "Sorry, that page
+  // does not exist" seconds after INIT succeeded. The fix: prefer the
+  // string field (twikit does the same); the numeric field is only a
+  // fallback for exotic responses without it.
+  const initJson = JSON.parse(initText);
+  const mediaId: string | undefined =
+    initJson.media_id_string ?? (initJson.media_id != null ? String(initJson.media_id) : undefined);
   if (!mediaId) throw new XApiError(initRes.status, initText, endpoint, 'media INIT (no media_id)');
   log?.log(`X API media upload INIT ok — media_id ${mediaId} (${mimeType}, ${buffer.length}B)`);
 

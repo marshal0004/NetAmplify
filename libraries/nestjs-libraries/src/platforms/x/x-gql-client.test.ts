@@ -161,6 +161,86 @@ describe('x-gql-client', () => {
     ]);
   });
 
+  // v15.4 regression: the 12/11 11:57 AM incident —
+  //   X API media APPEND #0 failed: HTTP 404 … {"message":"Sorry, that page
+  //   does not exist","code":34} — seconds after INIT returned a media_id.
+  //
+  // X's INIT response carries the id both ways: media_id (an UNQUOTED 19-digit
+  // JSON number) and media_id_string (exact digits). 19 digits > 2^53, so
+  // JSON.parse silently rounds the number — the log showed …245800 while X
+  // had created …245824 (24 adrift; at 2.13e18 a double's ULP is 256). Every
+  // APPEND/FINALIZE/STATUS then referenced an id X never issued → 404/34.
+  // The pre-existing tests used media_id: 19123 — a tiny number — so the
+  // rounding could never surface. This test uses X's REAL shape.
+  it('v15.4: 19-digit media_id — APPEND/FINALIZE/STATUS/CreateTweet carry the EXACT digits from media_id_string, not the double-rounded media_id', async () => {
+    // Exactly the production value from the 11:57 log.
+    const TRUE_ID = '2131274635975245824';               // what X created (…245824)
+    const ROUNDED_ID = '2131274635975245800';            // what the buggy code sent (…245800)
+    // INIT body in X's real shape: unquoted number + exact string twin.
+    const initBody = `{"media_id":2131274635975245824,"media_id_string":"2131274635975245824","size":4667271,"expires_at_secs":12345}`;
+    const f = fakeFetch([
+      { match: /x\.com\/$/, status: 200, body: '<html></html>' },
+      { match: /command=INIT/, status: 200, body: initBody },
+      { match: /command=APPEND/, status: 200, body: '' },
+      { match: /command=FINALIZE/, status: 200, body: `{"media_id":2131274635975245824,"media_id_string":"2131274635975245824","processing_info":{"state":"succeeded"}}` },
+      {
+        match: /CreateTweet/,
+        status: 200,
+        body: JSON.stringify({
+          data: { create_tweet: { tweet_results: { result: { rest_id: '555000111222333444', core: { user_results: { result: { legacy: { screen_name: 'u' } } } } } } } },
+        }),
+      },
+    ]);
+    await postTweetViaGraphQL(SESSION, 'Precision case', {
+      fetchImpl: f,
+      mediaBuffer: Buffer.from('fakejpegbytes'),
+      mediaMimeType: 'image/jpeg',
+    });
+
+    // APPEND / FINALIZE must reference the id X actually created. Under the
+    // old code (numeric media_id), they carried ROUNDED_ID → X 404'd.
+    const append = f.calls.find((c) => c.url.includes('command=APPEND'));
+    expect(append!.url).toContain(`media_id=${TRUE_ID}`);
+    expect(append!.url).not.toContain(`media_id=${ROUNDED_ID}`);
+
+    const finalize = f.calls.find((c) => c.url.includes('command=FINALIZE'));
+    expect(finalize!.url).toContain(`media_id=${TRUE_ID}`);
+
+    // And the CreateTweet entity threads the same exact id (no rounding
+    // leaking into the tweet's media either).
+    const create = f.calls.find((c) => c.url.includes('CreateTweet'));
+    expect(JSON.parse(create!.body as string).variables.media.media_entities).toEqual([
+      { media_id_string: TRUE_ID, tagged_user_ids: [] },
+    ]);
+  });
+
+  it('v15.4: INIT without media_id_string falls back to numeric media_id (rendered from the double) without crashing', async () => {
+    // Exotic server shape: only the numeric field. The value must still
+    // arrive somewhere usable (double rendering), proving the fallback path.
+    const initBody = `{"media_id":19123}`; // small number: no rounding risk here
+    const f = fakeFetch([
+      { match: /x\.com\/$/, status: 200, body: '<html></html>' },
+      { match: /command=INIT/, status: 200, body: initBody },
+      { match: /command=APPEND/, status: 200, body: '' },
+      { match: /command=FINALIZE/, status: 200, body: JSON.stringify({ processing_info: { state: 'succeeded' } }) },
+      {
+        match: /CreateTweet/,
+        status: 200,
+        body: JSON.stringify({
+          data: { create_tweet: { tweet_results: { result: { rest_id: '7', core: { user_results: { result: { legacy: { screen_name: 'u' } } } } } } } },
+        }),
+      },
+    ]);
+    const res = await postTweetViaGraphQL(SESSION, 'Numeric only', {
+      fetchImpl: f,
+      mediaBuffer: Buffer.from('fakejpegbytes'),
+      mediaMimeType: 'image/jpeg',
+    });
+    expect(res.tweetId).toBe('7');
+    const append = f.calls.find((c) => c.url.includes('command=APPEND'));
+    expect(append!.url).toContain('media_id=19123');
+  });
+
   // v15.3 regression: the 12/11 11:28 AM incident —
   //   X API media APPEND #0 failed: HTTP 400 … "media parameter is missing."
   // The APPEND chunk was sent as a RAW body with content-type
