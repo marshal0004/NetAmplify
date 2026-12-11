@@ -281,10 +281,20 @@ export async function postTweetViaGraphQL(
     log?.warn(`Transaction-ID derivation failed (proceeding without): ${e instanceof Error ? e.message : String(e)}`);
   }
 
-  let mediaEntities: { media_id_string: string; tagged_user_ids: string[] }[] = [];
+  // v15.5: the CreateTweet media entity field names. Confirmed against
+  // twikit 2.3.3 (the reference client this module mirrors):
+  //   media_entities = [{'media_id': media_id, 'tagged_users': []}]
+  // The 12/11 12:09 PM incident: this code sent {media_id_string,
+  // tagged_user_ids} — BOTH names wrong — and X's GraphQL validator
+  // rejected it at variables.media.media_entities[0].media_id_string with
+  // 422 GRAPHQL_VALIDATION_FAILED, after INIT/APPEND/FINALIZE had all
+  // succeeded. The value must be the exact id string (v15.4 threading;
+  // twikit uses Python ints with arbitrary precision — in JS the 19-digit
+  // value must stay a string, never a Number).
+  let mediaEntities: { media_id: string; tagged_users: string[] }[] = [];
   if (opts.mediaBuffer && opts.mediaMimeType) {
     const mediaId = await uploadMediaViaV11(session, opts.mediaBuffer, opts.mediaMimeType, f, log);
-    mediaEntities = [{ media_id_string: mediaId, tagged_user_ids: [] }];
+    mediaEntities = [{ media_id: mediaId, tagged_users: [] }];
   }
 
   const body = {

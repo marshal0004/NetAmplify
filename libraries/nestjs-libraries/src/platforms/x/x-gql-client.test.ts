@@ -157,7 +157,7 @@ describe('x-gql-client', () => {
     expect(init!.url).toContain('total_bytes=13'); // 'fakejpegbytes'.length
     const create = f.calls.find((c) => c.url.includes('CreateTweet'));
     expect(JSON.parse(create!.body!).variables.media.media_entities).toEqual([
-      { media_id_string: '19123', tagged_user_ids: [] },
+      { media_id: '19123', tagged_users: [] },
     ]);
   });
 
@@ -206,12 +206,16 @@ describe('x-gql-client', () => {
     const finalize = f.calls.find((c) => c.url.includes('command=FINALIZE'));
     expect(finalize!.url).toContain(`media_id=${TRUE_ID}`);
 
-    // And the CreateTweet entity threads the same exact id (no rounding
-    // leaking into the tweet's media either).
+    // And the CreateTweet entity threads the same exact id in the v15.5
+    // field names (media_id + tagged_users, per twikit 2.3.3), with no
+    // rounding leaking into the tweet's media either.
     const create = f.calls.find((c) => c.url.includes('CreateTweet'));
     expect(JSON.parse(create!.body as string).variables.media.media_entities).toEqual([
-      { media_id_string: TRUE_ID, tagged_user_ids: [] },
+      { media_id: TRUE_ID, tagged_users: [] },
     ]);
+    // The old (422-causing) field names must appear NOWHERE in the body.
+    expect(create!.body).not.toContain('media_id_string');
+    expect(create!.body).not.toContain('tagged_user_ids');
   });
 
   it('v15.4: INIT without media_id_string falls back to numeric media_id (rendered from the double) without crashing', async () => {
