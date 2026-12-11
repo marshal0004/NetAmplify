@@ -361,15 +361,25 @@ async function uploadMediaViaV11(
   if (!mediaId) throw new XApiError(initRes.status, initText, endpoint, 'media INIT (no media_id)');
   log?.log(`X API media upload INIT ok — media_id ${mediaId} (${mimeType}, ${buffer.length}B)`);
 
-  // APPEND (8MB segments, like twikit)
+  // APPEND (8MB segments, like twikit). The chunk MUST travel as a
+  // multipart/form-data field named "media" — the 12/11 11:28 AM incident:
+  // sending the raw chunk with content-type application/octet-stream got
+  // HTTP 400 {"error":"media parameter is missing."} (X parses the request
+  // as a form and looks for a "media" part; INIT succeeded, APPEND died).
+  // twikit sends files={'media': chunk} — FormData + Blob reproduces that
+  // exactly; fetch sets the multipart content-type + boundary itself, so we
+  // deliberately do NOT set a content-type header here.
   const SEG = 8 * 1024 * 1024;
   for (let off = 0, idx = 0; off < buffer.length; off += SEG, idx++) {
     const chunk = buffer.subarray(off, Math.min(off + SEG, buffer.length));
     const appendParams = new URLSearchParams({ command: 'APPEND', media_id: String(mediaId), segment_index: String(idx) });
+    const form = new FormData();
+    form.append('media', new Blob([chunk], { type: mimeType }), 'blob');
+    const { 'content-type': _omit, ...appendHeaders } = baseHeaders;
     const appendRes = await f(`${endpoint}?${appendParams}`, {
       method: 'POST',
-      headers: { ...baseHeaders, 'content-type': 'application/octet-stream' },
-      body: chunk,
+      headers: appendHeaders,
+      body: form,
     });
     if (!appendRes.ok) throw new XApiError(appendRes.status, await appendRes.text(), endpoint, `media APPEND #${idx}`);
   }

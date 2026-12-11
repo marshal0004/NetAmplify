@@ -28,7 +28,7 @@ interface Call {
   method: string;
   url: string;
   headers: Record<string, string>;
-  body?: string;
+  body?: string | FormData;
 }
 
 function fakeFetch(script: Array<{ match: RegExp; status: number; body: string }>) {
@@ -159,6 +159,94 @@ describe('x-gql-client', () => {
     expect(JSON.parse(create!.body!).variables.media.media_entities).toEqual([
       { media_id_string: '19123', tagged_user_ids: [] },
     ]);
+  });
+
+  // v15.3 regression: the 12/11 11:28 AM incident —
+  //   X API media APPEND #0 failed: HTTP 400 … "media parameter is missing."
+  // The APPEND chunk was sent as a RAW body with content-type
+  // application/octet-stream. X parses the upload request as a form and
+  // looks for a multipart part named "media"; no form → no media → 400.
+  // INIT succeeded (its params ride the query string), so only the body
+  // encoding was at fault. This test asserts the ENCODING, not just the
+  // command order (the pre-existing test above asserted order only, which
+  // is why the bug slipped through).
+  it('v15.3: APPEND sends the chunk as a multipart "media" field containing the exact bytes (not a raw octet-stream body)', async () => {
+    const MEDIA_BYTES = Buffer.from('fakejpegbytes'); // 13 bytes, 1 segment
+    const f = fakeFetch([
+      { match: /x\.com\/$/, status: 200, body: '<html></html>' },
+      { match: /command=INIT/, status: 200, body: JSON.stringify({ media_id: '19123' }) },
+      { match: /command=APPEND/, status: 200, body: '' },
+      { match: /command=FINALIZE/, status: 200, body: JSON.stringify({ media_id: '19123', processing_info: { state: 'succeeded' } }) },
+      {
+        match: /CreateTweet/,
+        status: 200,
+        body: JSON.stringify({
+          data: { create_tweet: { tweet_results: { result: { rest_id: '100', core: { user_results: { result: { legacy: { screen_name: 'u' } } } } } } } },
+        }),
+      },
+    ]);
+    await postTweetViaGraphQL(SESSION, 'With media', {
+      fetchImpl: f,
+      mediaBuffer: MEDIA_BYTES,
+      mediaMimeType: 'image/jpeg',
+    });
+
+    const appendCall = f.calls.find((c) => c.url.includes('command=APPEND'));
+    expect(appendCall).toBeTruthy();
+
+    // 1) The body is a FormData carrying a "media" part (the thing X said
+    //    was missing). A raw Buffer/Uint8Array body is precisely the bug.
+    expect(appendCall!.body).toBeInstanceOf(FormData);
+    const sentForm = appendCall!.body as FormData;
+    const mediaPart = sentForm.get('media');
+    expect(mediaPart).toBeInstanceOf(Blob);
+    expect(mediaPart!.type).toBe('image/jpeg');
+
+    // 2) The exact bytes round-trip through the form part.
+    const partBytes = Buffer.from(await (mediaPart as Blob).arrayBuffer());
+    expect(partBytes.equals(MEDIA_BYTES)).toBe(true);
+
+    // 3) The request does NOT pin a content-type header (fetch generates the
+    //    multipart boundary itself; a pinned header would omit the boundary).
+    expect(appendCall!.headers['content-type']).toBeUndefined();
+
+    // 4) Segment index + media_id still ride the query string.
+    expect(appendCall!.url).toContain('command=APPEND');
+    expect(appendCall!.url).toContain('media_id=19123');
+    expect(appendCall!.url).toContain('segment_index=0');
+  });
+
+  it('v15.3: multi-segment APPEND — every 8MB chunk gets its own multipart media part with the right segment_index', async () => {
+    // 9MB → 2 segments (8MB + 1MB)
+    const MEDIA_BYTES = Buffer.alloc(9 * 1024 * 1024, 0xab);
+    const f = fakeFetch([
+      { match: /x\.com\/$/, status: 200, body: '<html></html>' },
+      { match: /command=INIT/, status: 200, body: JSON.stringify({ media_id: '19123' }) },
+      { match: /command=APPEND/, status: 200, body: '' },
+      { match: /command=FINALIZE/, status: 200, body: JSON.stringify({ media_id: '19123', processing_info: { state: 'succeeded' } }) },
+      {
+        match: /CreateTweet/,
+        status: 200,
+        body: JSON.stringify({
+          data: { create_tweet: { tweet_results: { result: { rest_id: '101', core: { user_results: { result: { legacy: { screen_name: 'u' } } } } } } } },
+        }),
+      },
+    ]);
+    await postTweetViaGraphQL(SESSION, 'Big media', {
+      fetchImpl: f,
+      mediaBuffer: MEDIA_BYTES,
+      mediaMimeType: 'image/jpeg',
+    });
+
+    const appends = f.calls.filter((c) => c.url.includes('command=APPEND'));
+    expect(appends.length).toBe(2);
+    for (const [i, c] of appends.entries()) {
+      expect(c.body).toBeInstanceOf(FormData);
+      const partBytes = Buffer.from(await ((c.body as FormData).get('media') as Blob).arrayBuffer());
+      const off = i * 8 * 1024 * 1024;
+      expect(partBytes.length).toBe(Math.min(off + 8 * 1024 * 1024, MEDIA_BYTES.length) - off);
+      expect(c.url).toContain(`segment_index=${i}`);
+    }
   });
 });
 
